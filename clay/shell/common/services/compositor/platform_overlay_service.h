@@ -30,6 +30,11 @@ class PlatformOverlay {
   virtual void PrepareSurface(const OverlayData& overlay_data) {}
 
   virtual void OnSurfaceUpdated() {}
+
+  // Called on the raster thread before an unused overlay is transferred to the
+  // platform thread for disposal, allowing GPU producer resources to be
+  // retired on the thread that owns the producer context.
+  virtual void RetireProducerResources() {}
 };
 
 // PlatformOverlayService is a service that can create platform overlay.

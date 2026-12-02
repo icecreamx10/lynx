@@ -55,6 +55,18 @@ PlatformViewEmbedder::PlatformViewEmbedder(
 
 PlatformViewEmbedder::~PlatformViewEmbedder() = default;
 
+#if defined(ENABLE_GTK_HOST) && defined(ENABLE_ACCESSIBILITY)
+void PlatformViewEmbedder::UpdateGtkSemantics(
+    uint64_t generation, const SemanticsUpdateNodes& nodes) {
+  if (platform_dispatch_table_.update_semantics_callback)
+    platform_dispatch_table_.update_semantics_callback(generation, nodes);
+}
+void PlatformViewEmbedder::ResetGtkSemantics(uint64_t generation) {
+  if (platform_dispatch_table_.reset_semantics_callback)
+    platform_dispatch_table_.reset_semantics_callback(generation);
+}
+#endif
+
 void PlatformViewEmbedder::NotifyDestroyed() {
   PlatformView::NotifyDestroyed();
   // This context needs to be deallocated from the raster thread in order to
@@ -136,6 +148,18 @@ std::u16string PlatformViewEmbedder::GetClipboardData() {
   }
   return std::u16string();
 }
+
+#if defined(ENABLE_GTK_HOST)
+void PlatformViewEmbedder::GetClipboardDataAsync(
+    std::function<void(std::u16string)> callback) {
+  if (platform_dispatch_table_.clipboard.get_clipboard_data_async_callback) {
+    platform_dispatch_table_.clipboard.get_clipboard_data_async_callback(
+        std::move(callback));
+  } else {
+    callback(GetClipboardData());
+  }
+}
+#endif
 
 // |PlatformView|
 void PlatformViewEmbedder::SetTextInputClient(int client_id,

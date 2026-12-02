@@ -92,7 +92,7 @@ source_set("common") {
     sources += [ "default_font_manager_initializer.cc" ]
   }
 
-  if (is_win || is_mac || is_headless) {
+  if (is_win || is_mac || is_headless || enable_lynx_gtk) {
     sources += [
       "services/drag_drop_service.cc",
       "services/drag_drop_service.h",

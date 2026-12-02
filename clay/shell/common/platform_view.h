@@ -381,6 +381,13 @@ class PlatformView {
   virtual void UpdateRasterCacheInfo(const std::string& result) {}
   virtual void SetClipboardData(const std::u16string& data) {}
   virtual std::u16string GetClipboardData() { return std::u16string(); }
+#if defined(ENABLE_GTK_HOST)
+  virtual void GetClipboardDataAsync(
+      std::function<void(std::u16string)> callback) {
+    callback(GetClipboardData());
+  }
+#endif
+
   virtual void SetTextInputClient(int client_id, const char* input_action,
                                   const char* input_type) {}
   virtual void ClearTextInputClient() {}
@@ -421,6 +428,11 @@ class PlatformView {
   void DispatchClaySemanticsAction(int virtual_view_id, int action);
   virtual void UpdateSemantics(const clay::SemanticsUpdateNodes& update_nodes) {
   }
+#if defined(ENABLE_GTK_HOST)
+  virtual void UpdateGtkSemantics(
+      uint64_t, const clay::SemanticsUpdateNodes&) {}
+  virtual void ResetGtkSemantics(uint64_t) {}
+#endif
 #endif
 
   const std::shared_ptr<clay::ServiceManager>& GetServiceManager() const {

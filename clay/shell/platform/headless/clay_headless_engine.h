@@ -6,8 +6,11 @@
 #define CLAY_SHELL_PLATFORM_HEADLESS_CLAY_HEADLESS_ENGINE_H_
 
 #include <chrono>
+#include <functional>
 #include <map>
 #include <memory>
+#include <string>
+#include <utility>
 
 #include "base/include/fml/macros.h"
 #include "clay/common/service/service_manager.h"
@@ -24,6 +27,23 @@ class EmbedderLynxView;
 
 namespace clay {
 
+#if defined(ENABLE_GTK_HOST)
+// Private host bridge; no change to the windowless public C ABI.
+struct GtkHostCallbacks {
+#if defined(ENABLE_ACCESSIBILITY)
+  std::function<void(uint64_t, const SemanticsUpdateNodes&)> update_semantics;
+  std::function<void(uint64_t)> reset_semantics;
+#endif
+  std::function<void()> move_window;
+  std::function<void(std::function<void(std::u16string)>)> read_clipboard;
+  std::function<void(int, const char*, const char*)> set_client;
+  std::function<void()> clear_client;
+  std::function<void(uint64_t, uint64_t, const std::string&, const std::string&,
+                     bool, uint64_t, uint64_t)>
+      set_state;
+};
+#endif
+
 class ClayHeadlessRenderer;
 
 class ClayHeadlessEngine : public clay::PlatformViewEmbedderDelegate {
@@ -32,7 +52,8 @@ class ClayHeadlessEngine : public clay::PlatformViewEmbedderDelegate {
       const char* icu_data_path,
       const ClayHeadlessRendererConfig* renderer_config,
       const ClayTaskRunnerDescription* platform_task_runner_description,
-      void* user_data);
+      void* user_data,
+      std::function<void(ServiceManager&)> initialize_services = {});
   ~ClayHeadlessEngine() override;
 
   bool IsValid() const;
@@ -46,6 +67,27 @@ class ClayHeadlessEngine : public clay::PlatformViewEmbedderDelegate {
   void NotifyLowMemoryWarning();
   void NotifyLocaleChange();
   void RequestPaint();
+
+#if defined(ENABLE_GTK_HOST)
+#if defined(ENABLE_ACCESSIBILITY)
+  void SetGtkSemanticsEnabled(bool enabled);
+  void DispatchGtkSemanticsAction(uint64_t generation, int id, uint64_t identity, int action);
+  void DispatchGtkTextEdits(uint64_t generation, int id, uint64_t identity, uint64_t revision, std::vector<GtkSemanticsTextEdit> edits, std::function<void(uint64_t)> complete);
+  void DispatchGtkTextSelection(uint64_t generation, int id, uint64_t identity, uint64_t revision, int base, int extent, std::function<void(bool, uint64_t)> complete = {});
+#endif
+  bool OverlayAcceptsInput(double x, double y);
+  void SetGtkHostCallbacks(GtkHostCallbacks callbacks) {
+    gtk_host_ = std::move(callbacks);
+  }
+  bool UpdateGtkEditingState(int client, const std::string& text,
+                             int selection_base, int selection_extent,
+                             int composing_base, int composing_extent);
+#endif
+
+#if defined(ENABLE_GTK_HOST) && defined(ENABLE_SKITY)
+  bool SuspendGLSurface();
+  bool ResumeGLSurface();
+#endif
 
   void SetVisible(bool enable);
   void SetFontFaceCache(const char* font_family, const char* local_path);
@@ -78,7 +120,8 @@ class ClayHeadlessEngine : public clay::PlatformViewEmbedderDelegate {
       const char* icu_data_path,
       const ClayHeadlessRendererConfig* renderer_config,
       const ClayTaskRunnerDescription* platform_task_runner_description,
-      void* user_data);
+      void* user_data,
+      const std::function<void(ServiceManager&)>& initialize_services);
   bool StopEngine();
 
   const char* GetClipboardData() const;
@@ -96,6 +139,9 @@ class ClayHeadlessEngine : public clay::PlatformViewEmbedderDelegate {
 
   void* user_data_ = nullptr;
   int client_id_ = -1;
+#if defined(ENABLE_GTK_HOST)
+  GtkHostCallbacks gtk_host_;
+#endif
 
   // The event loop for the main thread that allows for delayed task execution.
   std::unique_ptr<ClayEventLoop> event_loop_;

@@ -349,8 +349,14 @@ class Shell final : public PlatformView::Delegate,
   std::u16string GetClipboardData() override {
     return platform_view_->GetClipboardData();
   }
+#if defined(ENABLE_GTK_HOST)
+  void GetClipboardDataAsync(
+      std::function<void(std::u16string)> callback) override {
+    platform_view_->GetClipboardDataAsync(std::move(callback));
+  }
+#endif
 
-#if defined(OS_WIN) || defined(OS_MAC) || defined(ENABLE_HEADLESS)
+#if defined(OS_WIN) || defined(OS_MAC) || (defined(ENABLE_HEADLESS) || defined(ENABLE_GTK_HOST))
   // Text input related functions Begin.
   void SetTextInputClient(int client_id, const char* input_action,
                           const char* input_type) override {
@@ -444,6 +450,11 @@ class Shell final : public PlatformView::Delegate,
 
 #ifdef ENABLE_ACCESSIBILITY
   void SetSemanticsEnabled(bool enabled);
+#if defined(ENABLE_GTK_HOST)
+  void DispatchGtkSemanticsAction(uint64_t generation, int id, uint64_t identity, int action);
+  void DispatchGtkTextEdits(uint64_t generation, int id, uint64_t identity, uint64_t revision, std::vector<GtkSemanticsTextEdit> edits, std::function<void(uint64_t)> complete);
+  void DispatchGtkTextSelection(uint64_t generation, int id, uint64_t identity, uint64_t revision, int base, int extent, std::function<void(bool, uint64_t)> complete = {});
+#endif
   void SetPageEnableAccessibilityElement(bool enabled);
 #endif
 
@@ -616,6 +627,13 @@ class Shell final : public PlatformView::Delegate,
   void OnPlatformViewDispatchSemanticsAction(int virtual_view_id,
                                              int action) override;
   void UpdateSemantics(const clay::SemanticsUpdateNodes& update_nodes) override;
+#if defined(ENABLE_GTK_HOST)
+  void ResetSemantics() override;
+  // Created with the shell; accessed only on the UI runner. Tasks own this
+  // state independently of Shell so delayed work never captures a raw Shell.
+  std::shared_ptr<uint64_t> gtk_semantics_generation_ =
+      std::make_shared<uint64_t>(0);
+#endif
 #endif
 
   // |ResourceCacheLimitItem|

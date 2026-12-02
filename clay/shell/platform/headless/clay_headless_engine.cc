@@ -2,8 +2,6 @@
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
 
-#include "clay/shell/platform/headless/clay_headless_engine.h"
-
 #include <assert.h>
 
 #include <string>
@@ -13,7 +11,11 @@
 #include "build/build_config.h"
 #include "clay/fml/logging.h"
 #include "clay/shell/common/switches.h"
+#if defined(ENABLE_GTK_HOST)
+#include "clay/shell/common/services/compositor/compositor_service.h"
+#endif
 #include "clay/shell/platform/embedder/embedder_engine.h"
+#include "clay/shell/platform/headless/clay_headless_engine.h"
 #include "clay/shell/platform/headless/clay_headless_renderer.h"
 
 namespace clay {
@@ -22,9 +24,10 @@ ClayHeadlessEngine::ClayHeadlessEngine(
     const char* icu_data_path,
     const ClayHeadlessRendererConfig* renderer_config,
     const ClayTaskRunnerDescription* platform_task_runner_description,
-    void* user_data) {
+    void* user_data,
+    std::function<void(ServiceManager&)> initialize_services) {
   RunEngine(icu_data_path, renderer_config, platform_task_runner_description,
-            user_data);
+            user_data, initialize_services);
 }
 
 ClayHeadlessEngine::~ClayHeadlessEngine() {
@@ -48,7 +51,8 @@ bool ClayHeadlessEngine::RunEngine(
     const char* icu_data_path,
     const ClayHeadlessRendererConfig* renderer_config,
     const ClayTaskRunnerDescription* platform_task_runner_description,
-    void* user_data) {
+    void* user_data,
+    const std::function<void(ServiceManager&)>& initialize_services) {
   user_data_ = user_data;
   // FlutterProjectArgs is expecting a full argv, so when processing it for
   // flags the first item is treated as the executable and ignored. Add a dummy
@@ -126,12 +130,49 @@ bool ClayHeadlessEngine::RunEngine(
     return lynx::base::U8StringToU16(clipboard_data ? clipboard_data : "");
   };
 
+#if defined(ENABLE_GTK_HOST)
+#if defined(ENABLE_ACCESSIBILITY)
+  platform_dispatch_table.update_semantics_callback =
+      [this](uint64_t generation, const SemanticsUpdateNodes& nodes) {
+        if (gtk_host_.update_semantics)
+          gtk_host_.update_semantics(generation, nodes);
+      };
+  platform_dispatch_table.reset_semantics_callback = [this](uint64_t generation) {
+    if (gtk_host_.reset_semantics) gtk_host_.reset_semantics(generation);
+  };
+#endif
+  platform_dispatch_table.window_move_callback = [this] {
+    if (gtk_host_.move_window) gtk_host_.move_window();
+  };
+  platform_dispatch_table.clipboard.get_clipboard_data_async_callback =
+      [this](std::function<void(std::u16string)> callback) {
+        if (gtk_host_.read_clipboard) {
+          gtk_host_.read_clipboard(std::move(callback));
+        } else {
+          const char* data = GetClipboardData();
+          callback(lynx::base::U8StringToU16(data ? data : ""));
+        }
+      };
+#endif
+
   platform_dispatch_table.textinput.set_text_input_client_callback =
       [this](int client_id, const char* input_action, const char* input_type) {
         SetTextInputClient(client_id, input_action, input_type);
       };
   platform_dispatch_table.textinput.clear_text_input_client_callback =
       [this]() { ClearTextInputClient(); };
+#if defined(ENABLE_GTK_HOST)
+  platform_dispatch_table.textinput.set_editing_state_callback =
+      [this](uint64_t selection_base, uint64_t composing_extent,
+             const std::string& affinity, const std::string& text,
+             bool directional, uint64_t selection_extent,
+             uint64_t composing_base) {
+        if (gtk_host_.set_state)
+          gtk_host_.set_state(selection_base, composing_extent, affinity,
+                                    text, directional, selection_extent,
+                                    composing_base);
+      };
+#endif
   platform_dispatch_table.textinput.set_editable_transform_callback =
       [this](const float transform[16]) { SetEditableTransform(transform); };
   platform_dispatch_table.textinput.set_marked_text_rect_callback =
@@ -192,6 +233,10 @@ bool ClayHeadlessEngine::RunEngine(
     FML_LOG(ERROR) << "HeadlessEngineRun Failure!";
     return false;
   }
+
+  // Register host services before the shell constructs its rasterizer.
+  // CompositorService captures these services during initialization.
+  if (initialize_services) initialize_services(*engine_->GetServiceManager());
 
   // Step 1: Launch the shell.
   if (!engine_->LaunchShell()) {
@@ -284,19 +329,102 @@ void ClayHeadlessEngine::SetTextInputClient(int client_id,
                                             const char* input_action,
                                             const char* input_type) {
   client_id_ = client_id;
+#if defined(ENABLE_GTK_HOST)
+  if (gtk_host_.set_client)
+    gtk_host_.set_client(client_id, input_action, input_type);
+#endif
 }
 
-void ClayHeadlessEngine::ClearTextInputClient() { client_id_ = -1; }
+void ClayHeadlessEngine::ClearTextInputClient() {
+  client_id_ = -1;
+#if defined(ENABLE_GTK_HOST)
+  if (gtk_host_.clear_client) gtk_host_.clear_client();
+#endif
+}
+
+#if defined(ENABLE_GTK_HOST)
+bool ClayHeadlessEngine::OverlayAcceptsInput(double x, double y) {
+  if (!IsValid()) return false;
+  auto* page = engine_->GetShell().GetEngine()->GetPageView();
+  return page && page->GetHitTestingTargetNativeViewId(
+      FloatPoint(static_cast<float>(x), static_cast<float>(y))) < 0;
+}
+bool ClayHeadlessEngine::UpdateGtkEditingState(
+    int client, const std::string& text, int selection_base,
+    int selection_extent, int composing_base, int composing_extent) {
+  if (!IsValid() || client < 0 || client != client_id_) return false;
+  engine_->GetShell().GetEngine()->GetPageView()->OnPlatformUpdateEditState(
+      client, selection_base, composing_extent, "TextAffinity.downstream",
+      text.c_str(), selection_extent, composing_base);
+  return true;
+}
+#endif
 
 bool ClayHeadlessEngine::StopEngine() {
   if (IsValid()) {
     engine_->NotifyDestroyed();
     engine_->CollectShell();
+    // Drop the wrapper reference while the engine still owns live runners.
+    service_manager_.reset();
     engine_ = nullptr;
     return true;
   }
   return false;
 }
+
+#if defined(ENABLE_GTK_HOST) && defined(ENABLE_SKITY)
+bool ClayHeadlessEngine::SuspendGLSurface() {
+#ifdef SHELL_ENABLE_GL
+  if (!IsValid() || !renderer_ || !renderer_->GetGLRendererDelegate() ||
+      !engine_->NotifyDestroyed())
+    return false;
+  auto output = engine_->GetShell().GetPlatformView()->GetOutputSurface();
+  if (!output) return false;
+  bool success = false;
+  fml::AutoResetWaitableEvent latch;
+  fml::TaskRunner::RunNowOrPostTask(
+      GetTaskRunners().GetRasterTaskRunner(), [&] {
+        clay::Puppet<clay::Owner::kRaster, clay::CompositorService> compositor(
+            service_manager_->GetService<clay::CompositorService>());
+        compositor->ResetSurfaces();
+        success =
+            static_cast<EmbedderSurfaceGL*>(output.get())->ResetMainContext();
+        latch.Signal();
+      });
+  latch.Wait();
+  return success;
+#else
+  return false;
+#endif
+}
+bool ClayHeadlessEngine::ResumeGLSurface() {
+#ifdef SHELL_ENABLE_GL
+  return IsValid() && engine_->NotifyCreated();
+#else
+  return false;
+#endif
+}
+#endif
+
+#if defined(ENABLE_GTK_HOST) && defined(ENABLE_ACCESSIBILITY)
+void ClayHeadlessEngine::SetGtkSemanticsEnabled(bool enabled) {
+  if (IsValid()) engine_->GetShell().SetSemanticsEnabled(enabled);
+}
+void ClayHeadlessEngine::DispatchGtkTextEdits(uint64_t generation, int id, uint64_t identity,
+    uint64_t revision, std::vector<GtkSemanticsTextEdit> edits, std::function<void(uint64_t)> complete) {
+  if (IsValid()) engine_->GetShell().DispatchGtkTextEdits(generation, id, identity, revision, std::move(edits), std::move(complete));
+  else if (complete) complete(revision);
+}
+void ClayHeadlessEngine::DispatchGtkTextSelection(uint64_t generation, int id, uint64_t identity,
+                                                   uint64_t revision, int base, int extent, std::function<void(bool, uint64_t)> complete) {
+  if (IsValid()) engine_->GetShell().DispatchGtkTextSelection(generation, id, identity, revision, base, extent, std::move(complete));
+  else if (complete) complete(false, revision);
+}
+void ClayHeadlessEngine::DispatchGtkSemanticsAction(
+    uint64_t generation, int id, uint64_t identity, int action) {
+  if (IsValid()) engine_->GetShell().DispatchGtkSemanticsAction(generation, id, identity, action);
+}
+#endif
 
 void ClayHeadlessEngine::EnableDefaultFocusRing() {
   if (!IsValid()) {

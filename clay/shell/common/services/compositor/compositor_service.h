@@ -30,6 +30,9 @@ class CompositorService
                    std::unique_ptr<CompositorState> compositor_state);
 
   static std::shared_ptr<CompositorService> Create();
+#if defined(ENABLE_GTK_HOST)
+  void ResetSurfaces();  // Raster thread, before producer context recreation.
+#endif
 
  private:
   // |clay::Service|

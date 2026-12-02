@@ -74,6 +74,10 @@ class PlatformViewEmbedder final : public PlatformView {
     struct ClipboardDispatchTable {
       SetClipboardDataCallback set_clipboard_data_callback;
       GetClipboardDataCallback get_clipboard_data_callback;
+#if defined(ENABLE_GTK_HOST)
+      std::function<void(std::function<void(std::u16string)>)>
+          get_clipboard_data_async_callback;
+#endif
     } clipboard;
 
     struct TextInputDispatchTable {
@@ -89,6 +93,11 @@ class PlatformViewEmbedder final : public PlatformView {
       FilterInputCallback input_filter_callback;
       SetCursorPositionCallback cursor_position_callback;
     } textinput;
+#if defined(ENABLE_GTK_HOST) && defined(ENABLE_ACCESSIBILITY)
+    std::function<void(uint64_t, const SemanticsUpdateNodes&)>
+        update_semantics_callback;
+    std::function<void(uint64_t)> reset_semantics_callback;
+#endif
     WindowMoveCallback window_move_callback;
     ActivateSystemCursorCallback activate_system_cursor_callback;
   };
@@ -125,6 +134,11 @@ class PlatformViewEmbedder final : public PlatformView {
 #endif
 
   ~PlatformViewEmbedder() override;
+#if defined(ENABLE_GTK_HOST) && defined(ENABLE_ACCESSIBILITY)
+  void UpdateGtkSemantics(uint64_t generation,
+                          const SemanticsUpdateNodes& nodes) override;
+  void ResetGtkSemantics(uint64_t generation) override;
+#endif
 
   // |PlatformView|
   void NotifyDestroyed() override;
@@ -149,6 +163,10 @@ class PlatformViewEmbedder final : public PlatformView {
   void SetClipboardData(const std::u16string& data) override;
   // |PlatformView|
   std::u16string GetClipboardData() override;
+#if defined(ENABLE_GTK_HOST)
+  void GetClipboardDataAsync(
+      std::function<void(std::u16string)> callback) override;
+#endif
   // |PlatformView|
   void SetTextInputClient(int client_id, const char* input_action,
                           const char* input_type) override;

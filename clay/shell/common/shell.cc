@@ -8,6 +8,8 @@
 #include "clay/shell/common/shell.h"
 
 #include <atomic>
+#include <cstdio>
+#include <cstdlib>
 #include <future>
 #include <memory>
 #include <sstream>
@@ -31,6 +33,10 @@
 #include "clay/shell/common/services/sync_compositor_service.h"
 #include "clay/ui/common/frame_timing_collector.h"
 #include "clay/ui/common/isolate.h"
+#if defined(ENABLE_GTK_HOST) && defined(ENABLE_ACCESSIBILITY)
+#include "clay/ui/component/page_view.h"
+#include "clay/ui/semantics/semantics_owner.h"
+#endif
 #include "clay/ui/common/render_settings.h"
 #ifdef ENABLE_NET_LOADER
 #include "clay/net/net_loader_manager.h"
@@ -393,10 +399,19 @@ Shell::~Shell() {
     }
   }
 
-  task_runners_.GetIOTaskRunner()->PostTask(
-      [service_manager = service_manager_] {
+  fml::AutoResetWaitableEvent ui_latch, platform_latch, io_latch;
+
+  // IO may use a process-wide runner which is not joined by the embedder host.
+  // Release this task's manager reference before the host can invalidate UI
+  // runners; otherwise the last IO reference can destroy UI service actors late.
+  fml::TaskRunner::RunNowOrPostTask(
+      task_runners_.GetIOTaskRunner(),
+      [service_manager = service_manager_, &io_latch]() mutable {
         service_manager->Detach<clay::Owner::kIO>();
+        service_manager.reset();
+        io_latch.Signal();
       });
+  io_latch.Wait();
 
 #if defined(OS_ANDROID) || defined(OS_MAC) || defined(OS_WIN)
   memory_pressure_listener_.reset();
@@ -406,8 +421,6 @@ Shell::~Shell() {
   PersistentCache::GetCacheForProcess()->RemoveWorkerTaskRunner(
       task_runners_.GetIOTaskRunner());
 #endif  // ENABLE_SKITY
-
-  fml::AutoResetWaitableEvent ui_latch, platform_latch, io_latch;
 
   fml::TaskRunner::RunNowOrPostTask(
       task_runners_.GetPlatformTaskRunner(),
@@ -862,13 +875,21 @@ void Shell::OnPlatformViewDispatchKeyEvent(
     std::function<void(bool /* handled */)> callback) {
   FML_DCHECK(task_runners_.GetPlatformTaskRunner()->RunsTasksOnCurrentThread());
 
-  task_runners_.GetUITaskRunner()->PostTask(fml::MakeCopyable(
+  auto dispatch = fml::MakeCopyable(
       [engine = engine_->GetWeakPtr(), event = std::move(key_event),
        callback = std::move(callback)]() mutable {
         if (engine) {
           engine->DispatchKeyEvent(std::move(event), std::move(callback));
         }
-      }));
+      });
+#if defined(ENABLE_GTK_HOST)
+  // GTK's platform and UI runners can share a thread. Pointer dispatch already
+  // runs immediately there; do not let it overtake preceding key transitions.
+  fml::TaskRunner::RunNowOrPostTask(task_runners_.GetUITaskRunner(),
+                                   std::move(dispatch));
+#else
+  task_runners_.GetUITaskRunner()->PostTask(std::move(dispatch));
+#endif
 }
 
 void Shell::OnPlatformViewSendKeyboardEvent(
@@ -1424,18 +1445,121 @@ void Shell::ReportTiming(const std::unordered_map<std::string, int64_t>& timing,
 #ifdef ENABLE_ACCESSIBILITY
 void Shell::UpdateSemantics(const clay::SemanticsUpdateNodes& update_nodes) {
   FML_DCHECK(task_runners_.GetPlatformTaskRunner());
+#if defined(ENABLE_GTK_HOST)
+  FML_DCHECK(task_runners_.GetUITaskRunner()->RunsTasksOnCurrentThread());
+  fml::TaskRunner::RunNowOrPostTask(
+      task_runners_.GetPlatformTaskRunner(),
+      [view = weak_platform_view_, generation = *gtk_semantics_generation_,
+       update_nodes]() {
+        if (view) view->UpdateGtkSemantics(generation, update_nodes);
+      });
+#else
   fml::TaskRunner::RunNowOrPostTask(
       task_runners_.GetPlatformTaskRunner(), [this, update_nodes]() {
-        if (platform_view_) {
-          platform_view_->UpdateSemantics(update_nodes);
-        }
+        if (platform_view_) platform_view_->UpdateSemantics(update_nodes);
+      });
+#endif
+}
+
+#if defined(ENABLE_GTK_HOST)
+void Shell::ResetSemantics() {
+  FML_DCHECK(task_runners_.GetUITaskRunner()->RunsTasksOnCurrentThread());
+  const auto generation = ++*gtk_semantics_generation_;
+  fml::TaskRunner::RunNowOrPostTask(
+      task_runners_.GetPlatformTaskRunner(),
+      [view = weak_platform_view_, generation] {
+        if (view) view->ResetGtkSemantics(generation);
       });
 }
 
+void Shell::DispatchGtkTextEdits(uint64_t generation, int id, uint64_t identity,
+    uint64_t revision, std::vector<GtkSemanticsTextEdit> edits, std::function<void(uint64_t)> complete) {
+  FML_DCHECK(task_runners_.GetPlatformTaskRunner()->RunsTasksOnCurrentThread());
+  task_runners_.GetUITaskRunner()->PostTask(
+      [engine = weak_engine_, state = gtk_semantics_generation_, platform = task_runners_.GetPlatformTaskRunner(),
+       generation, id, identity, revision, edits = std::move(edits), complete = std::move(complete)]() mutable {
+        auto current_revision = revision;
+        if (engine && *state == generation) {
+          auto* page = engine->GetPageView();
+          auto* owner = page ? page->GetSemanticsOwner() : nullptr;
+          auto* view = owner ? owner->GetViewFromId(id) : nullptr;
+          if (view && view->AllowsGtkTextRequest(identity)) {
+            view->ApplyGtkTextEdits(revision, edits);
+            current_revision = view->GtkTextRevision();
+            view->MarkRebuildSemanticsTree();
+            page->RequestNewFrameForSemantics();
+          }
+        }
+        fml::TaskRunner::RunNowOrPostTask(platform,
+            [complete = std::move(complete), current_revision] { if (complete) complete(current_revision); });
+      });
+}
+
+void Shell::DispatchGtkTextSelection(uint64_t generation, int id, uint64_t identity,
+                                     uint64_t revision, int base, int extent,
+                                     std::function<void(bool, uint64_t)> complete) {
+  FML_DCHECK(task_runners_.GetPlatformTaskRunner()->RunsTasksOnCurrentThread());
+  fml::TaskRunner::RunNowOrPostTask(task_runners_.GetUITaskRunner(),
+      [engine = weak_engine_, state = gtk_semantics_generation_,
+       platform = task_runners_.GetPlatformTaskRunner(),
+       generation, id, identity, revision, base, extent, complete = std::move(complete)]() mutable {
+        bool accepted = false;
+        auto current_revision = revision;
+        if (engine && *state == generation) {
+          auto* page = engine->GetPageView();
+          auto* owner = page ? page->GetSemanticsOwner() : nullptr;
+          auto* view = owner ? owner->GetViewFromId(id) : nullptr;
+          if (view && view->AllowsGtkTextRequest(identity)) {
+            accepted = view->ApplyGtkTextSelection(revision, base, extent);
+            current_revision = view->GtkTextRevision();
+            view->MarkRebuildSemanticsTree();
+            page->RequestNewFrameForSemantics();
+          }
+        }
+        fml::TaskRunner::RunNowOrPostTask(platform,
+            [complete = std::move(complete), accepted, current_revision] {
+              if (complete) complete(accepted, current_revision);
+            });
+      });
+}
+
+void Shell::DispatchGtkSemanticsAction(uint64_t generation, int id, uint64_t identity, int action) {
+  FML_DCHECK(task_runners_.GetPlatformTaskRunner()->RunsTasksOnCurrentThread());
+  task_runners_.GetUITaskRunner()->PostTask(
+      [engine = weak_engine_, state = gtk_semantics_generation_,
+       generation, id, identity, action] {
+        if (!engine || *state != generation) {
+          return;
+        }
+        auto* page = engine->GetPageView();
+        auto* owner = page ? page->GetSemanticsOwner() : nullptr;
+        auto* view = owner ? owner->GetViewFromId(id) : nullptr;
+        if (view && view->AllowsGtkSemanticsAction(identity, action)) {
+          engine->DispatchSemanticsAction(id, action);
+        }
+      });
+}
+#endif
+
 void Shell::SetSemanticsEnabled(bool enabled) {
-  if (engine_) {
-    engine_->SetSemanticsEnabled(enabled);
-  }
+#if defined(ENABLE_GTK_HOST)
+  FML_DCHECK(task_runners_.GetPlatformTaskRunner()->RunsTasksOnCurrentThread());
+  fml::TaskRunner::RunNowOrPostTask(
+      task_runners_.GetUITaskRunner(),
+      [engine = weak_engine_, view = weak_platform_view_,
+       platform = task_runners_.GetPlatformTaskRunner(),
+       state = gtk_semantics_generation_, enabled] {
+        if (!engine) return;
+        const auto generation = ++*state;
+        fml::TaskRunner::RunNowOrPostTask(platform, [view, generation] {
+          if (view) view->ResetGtkSemantics(generation);
+        });
+        engine->SetPageEnableAccessibilityElement(enabled);
+        engine->SetSemanticsEnabled(enabled);
+      });
+#else
+  if (engine_) engine_->SetSemanticsEnabled(enabled);
+#endif
 }
 
 void Shell::SetPageEnableAccessibilityElement(bool enabled) {

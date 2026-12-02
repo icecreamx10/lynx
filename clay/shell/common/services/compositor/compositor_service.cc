@@ -101,6 +101,9 @@ bool CompositorService::SubmitFrame(
   did_encode &= background_submit.did_encode;
 
   CreateMissingSurfaces(overlay_render_requests.size(), context);
+  // A GTK host may cancel creation while it joins engine work. A failed
+  // platform allocation must never index past the available surface pool.
+  if (compositor_surfaces_.size() < overlay_render_requests.size()) return false;
 
   for (OverlayData& overlay_data : overlay_render_requests) {
     const skity::Rect& overlay_rect = overlay_data.rect;
@@ -150,6 +153,18 @@ bool CompositorService::SubmitFrame(
   std::vector<std::shared_ptr<PlatformOverlay>> unused_overlays =
       RemoveUnusedSurfaces();
   RecycleSurfaces();
+
+#if defined(ENABLE_GTK_HOST)
+  // GTK GL uses the raster producer context. Flush and fence all backing
+  // stores here; the platform thread only updates GTK widgets/geometry.
+  for (const auto& [callback, info] : submit_infos) {
+    if (callback) did_encode &= callback(info);
+  }
+  submit_infos.clear();
+  for (auto& overlay : unused_overlays) {
+    if (overlay) overlay->RetireProducerResources();
+  }
+#endif
 
   PresentFrame present_frame{
       .overlays = std::move(platform_overlays),
@@ -257,6 +272,14 @@ CompositorService::RemoveUnusedSurfaces() {
 }
 
 void CompositorService::RecycleSurfaces() { available_layer_index_ = 0; }
+
+#if defined(ENABLE_GTK_HOST)
+void CompositorService::ResetSurfaces() {
+  compositor_surfaces_.clear();
+  available_layer_index_ = 0;
+  had_hybrid_composited_ = false;
+}
+#endif
 
 std::shared_ptr<CompositorService> CompositorService::Create() {
   return std::make_shared<CompositorService>();
