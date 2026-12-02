@@ -80,6 +80,8 @@ class BASE_EXPORT MessageLoopImpl
 
   virtual bool CanRunNow();
 
+  virtual bool IsNodeLoop() const { return false; }
+
   void SetVSyncRequest(VSyncRequest vsync_request);
 
   void WakeUp(fml::TimePoint time_point, bool is_woken_by_vsync) override;

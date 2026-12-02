@@ -2,6 +2,9 @@
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
 
+#include <atomic>
+#include <memory>
+
 #include "base/include/fml/synchronization/waitable_event.h"
 #include "base/include/fml/task_runner.h"
 #include "base/include/fml/thread.h"
@@ -20,6 +23,65 @@ class TaskRunnerTest : public ::testing::Test {
 
   void TearDown() override {}
 };
+
+TEST_F(TaskRunnerTest, TerminationDropsDelayedRunnerCapturesOnOwningThread) {
+  std::atomic<int> destroyed{0};
+  std::atomic<bool> on_owner{false};
+  fml::Thread thread("delayed-shutdown");
+  auto runner = thread.GetTaskRunner();
+  auto token = std::shared_ptr<int>(new int(0), [&, runner](int* value) {
+    on_owner = runner->RunsTasksOnCurrentThread();
+    ++destroyed;
+    delete value;
+  });
+  runner->PostDelayedTask([runner, token] {}, fml::TimeDelta::FromSeconds(3600));
+  token.reset();
+  thread.Join();
+  EXPECT_EQ(destroyed, 1);
+  EXPECT_TRUE(on_owner);
+}
+
+TEST_F(TaskRunnerTest, TerminationDropsCrossCapturesInIndependentBoundQueues) {
+  std::atomic<int> destroyed{0};
+  fml::Thread thread("bound-shutdown");
+  auto first = thread.GetTaskRunner();
+  auto second = fml::MakeRefCounted<fml::TaskRunner>(thread.GetLoop());
+  // Wait until BindOnCreate has registered the independent runner queue.
+  fml::AutoResetWaitableEvent bound;
+  first->PostTask([&] { bound.Signal(); });
+  bound.Wait();
+  auto token = std::shared_ptr<int>(new int(0), [&](int* value) {
+    ++destroyed;
+    delete value;
+  });
+  first->PostDelayedTask([second, token] {}, fml::TimeDelta::FromSeconds(3600));
+  second->PostDelayedTask([first, token] {}, fml::TimeDelta::FromSeconds(3600));
+  token.reset();
+  thread.Join();
+  EXPECT_EQ(destroyed, 1);
+}
+
+TEST_F(TaskRunnerTest, JoinedThreadRejectsLateTasksAndReleasesCaptures) {
+  std::atomic<int> destroyed{0};
+  std::atomic<int> executed{0};
+  fml::Thread thread("late-shutdown");
+  auto runner = thread.GetTaskRunner();
+  thread.Join();
+  for (int kind = 0; kind < 3; ++kind) {
+    auto token = std::shared_ptr<int>(new int(0), [&](int* value) {
+      ++destroyed;
+      delete value;
+    });
+    auto task = [runner, token, &executed] { ++executed; };
+    if (kind == 0) runner->PostTask(std::move(task));
+    else if (kind == 1)
+      runner->PostDelayedTask(std::move(task), fml::TimeDelta::FromSeconds(3600));
+    else runner->PostEmergencyTask(std::move(task));
+    token.reset();
+    EXPECT_EQ(destroyed, kind + 1);
+  }
+  EXPECT_EQ(executed, 0);
+}
 
 TEST_F(TaskRunnerTest, Bind) {
   fml::Thread original_thread("original_thread");

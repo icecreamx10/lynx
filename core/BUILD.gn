@@ -46,6 +46,10 @@ config("lynx_public_config") {
     "LYNX_ENABLE_LOGBOX=${enable_logbox}",
   ]
 
+  if (lynx_use_node_js_thread) {
+    defines += [ "LYNX_USE_NODE_JS_THREAD=1" ]
+  }
+
   if (is_android) {
     if (is_debug) {
       defines += [ "DEBUG_MEMORY" ]
@@ -53,6 +57,11 @@ config("lynx_public_config") {
     defines += [
       "GNU_SUPPORT=1",
       "OS_ANDROID=1",
+      "OS_POSIX=1",
+    ]
+  } else if (is_linux) {
+    defines += [
+      "OS_LINUX=1",
       "OS_POSIX=1",
     ]
   } else if (is_ios) {

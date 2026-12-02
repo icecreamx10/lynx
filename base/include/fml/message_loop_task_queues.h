@@ -53,6 +53,7 @@ class TaskQueueEntry {
   TaskQueueId created_for;
 
   bool is_aligned_with_vsync_ = false;
+  bool closed_ = false;  // A terminated loop no longer accepts work.
 
   bool IsAlignedWithVSync() const { return is_aligned_with_vsync_; }
 
@@ -85,6 +86,10 @@ class BASE_EXPORT MessageLoopTaskQueues {
   void Dispose(TaskQueueId queue_id);
 
   void DisposeTasks(TaskQueueId queue_id);
+
+  // Drain all queues bound to a terminating loop in one locked operation.
+  // Captures are destroyed after unlocking, since they may dispose runners.
+  void DisposeTasksForQueues(const std::vector<TaskQueueId>& queue_ids);
 
   // Tasks methods.
 

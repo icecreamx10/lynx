@@ -12,6 +12,7 @@
 #ifndef BASE_INCLUDE_VALUE_LYNX_VALUE_TYPES_H_
 #define BASE_INCLUDE_VALUE_LYNX_VALUE_TYPES_H_
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -19,7 +20,13 @@
 
 typedef struct LYNX_VALUE_OPAQUE_STRUCT(value_ref) * lynx_value_ref;
 
+#ifdef __cplusplus
 typedef enum : uint8_t {
+#else
+// Keep the one-byte ABI discriminator; C17 enums otherwise use int storage.
+typedef uint8_t lynx_value_type;
+enum {
+#endif
   lynx_value_null,
   lynx_value_undefined,
   lynx_value_bool,
@@ -38,7 +45,11 @@ typedef enum : uint8_t {
   lynx_value_function_table,
   lynx_value_external,  // external raw pointer
   lynx_value_extended,
+#ifdef __cplusplus
 } lynx_value_type;
+#else
+};
+#endif
 
 #define LYNX_VALUE_BASE_STORAGE_DEFINITION \
   union {                                  \
@@ -51,7 +62,7 @@ typedef enum : uint8_t {
     lynx_value_ptr val_ptr;                \
   };
 
-struct lynx_value {
+typedef struct lynx_value {
   LYNX_VALUE_BASE_STORAGE_DEFINITION
   lynx_value_type type;
 
@@ -60,10 +71,15 @@ struct lynx_value {
   uint8_t __unnamed2__;
 
   int32_t tag;
-};
+} lynx_value;
 
+#ifdef __cplusplus
 static_assert(sizeof(lynx_value) == 16,
               "The lynx_value was precisely designed to be 16 bytes.");
+#else
+_Static_assert(sizeof(lynx_value) == 16,
+               "The lynx_value was precisely designed to be 16 bytes.");
+#endif
 
 typedef void (*lynx_value_iterator_callback)(lynx_api_env env, lynx_value key,
                                              lynx_value val, void* pfunc,

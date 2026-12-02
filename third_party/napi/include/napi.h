@@ -941,8 +941,10 @@ class NAPI_EXTERN TypedArray : public Object {
                          napi_typedarray_type type, size_t length)
       : Object(env, value), _type(type), _length(length) {}
 
+  // Use an in-range sentinel (15 is outside 0..10, within the 4-bit enum
+  // range [0, 15]) so Clang 21+ C++20 accepts this without modifying C headers.
   static const napi_typedarray_type unknown_array_type =
-      static_cast<napi_typedarray_type>(-1);
+      static_cast<napi_typedarray_type>(15);
 };
 
 #define NAPI_FOR_EACH_TYPED_ARRAY(V)                      \

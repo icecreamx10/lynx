@@ -37,7 +37,7 @@ lynx_core_source_set("lepus") {
     "tasks:tasks",
   ]
 
-  if (is_mac) {
+  if (is_mac || is_linux) {
     exclude_configs = [ "//build/config/compiler:no_exceptions" ]
   }
 

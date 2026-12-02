@@ -95,7 +95,14 @@ void MessageLoopImpl::DoRun() {
   // should be destructed on the message loop's thread. We have just returned
   // from the implementations |Run| method which we know is on the correct
   // thread. Drop all pending tasks on the floor.
-  task_queue_->DisposeTasks(internal_queue_id_);
+  // TaskRunner queues are bound independently, not subsumed by the internal
+  // queue. Future tasks there may retain their runner and this loop, keeping
+  // Linux epoll/timer descriptors alive after the thread has joined.
+  auto shutdown_queues = queue_ids_;
+  shutdown_queues.insert(shutdown_queues.end(),
+                         vsync_aligned_task_queue_ids_.begin(),
+                         vsync_aligned_task_queue_ids_.end());
+  task_queue_->DisposeTasksForQueues(shutdown_queues);
 }
 
 void MessageLoopImpl::DoTerminate() {

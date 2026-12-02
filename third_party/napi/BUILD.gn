@@ -134,6 +134,9 @@ source_set("v8") {
     ":common",
     ":env",
   ]
+  if (lynx_use_node_js_thread) {
+    public_deps += [ "//v8" ]
+  }
 }
 
 source_set("jsc") {

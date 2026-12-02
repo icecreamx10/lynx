@@ -69,6 +69,28 @@ void MessageLoopTaskQueues::Dispose(TaskQueueId queue_id) {
   }
 }
 
+void MessageLoopTaskQueues::DisposeTasksForQueues(
+    const std::vector<TaskQueueId>& queue_ids) {
+  std::vector<TaskSource::PendingTasks> pending_tasks;
+  {
+    std::lock_guard guard(queue_mutex_);
+    std::set<TaskQueueId> drained;
+    auto take = [&](TaskQueueId id) {
+      auto it = queue_entries_.find(id);
+      if (it != queue_entries_.end() && drained.insert(id).second) {
+        it->second->closed_ = true;
+        pending_tasks.push_back(it->second->task_source->TakePendingTasks());
+      }
+    };
+    for (auto id : queue_ids) {
+      auto it = queue_entries_.find(id);
+      if (it == queue_entries_.end()) continue;
+      for (auto child : it->second->owner_of) take(child);
+      take(id);
+    }
+  }
+}
+
 void MessageLoopTaskQueues::DisposeTasks(TaskQueueId queue_id) {
   // Drain tasks under queue_mutex_, but destroy captured closures after
   // unlocking to avoid deadlocking on re-entrant RegisterTask() calls.
@@ -99,6 +121,10 @@ void MessageLoopTaskQueues::RegisterTask(TaskQueueId queue_id,
   std::lock_guard guard(queue_mutex_);
   size_t order = order_++;
   const auto& queue_entry = queue_entries_.at(queue_id);
+  // Late actor cleanup can post after its owning thread has joined. Reject
+  // that work rather than retaining closures (and the dead loop) indefinitely.
+  // The task parameter is destroyed after guard unlocks, allowing reentry.
+  if (queue_entry->closed_) return;
   queue_entry->task_source->RegisterTask(
       {order, std::move(task), target_time, task_source_grade});
   TaskQueueId loop_to_wake = queue_id;

@@ -11,7 +11,11 @@
 
 #include "core/runtime/js/jsi/v8/v8_context_wrapper_impl.h"
 #include "core/runtime/js/jsi/v8/v8_helper.h"
+#if defined(LYNX_USE_NODE_JS_THREAD)
+#include "core/runtime/js/jsi/v8/v8_isolate_wrapper_node_impl.h"
+#else
 #include "core/runtime/js/jsi/v8/v8_isolate_wrapper_impl.h"
+#endif
 #include "v8.h"
 
 namespace lynx {
@@ -34,7 +38,11 @@ std::shared_ptr<Buffer> V8CacheGenerator::GenerateCache() {
 bool V8CacheGenerator::GenerateCacheImpl(
     const std::string &origin_url, const std::shared_ptr<const Buffer> &buffer,
     std::string &contents) {
+#if defined(LYNX_USE_NODE_JS_THREAD)
+  auto isolate_wrapper = std::make_shared<V8IsolateInstanceNodeImpl>();
+#else
   auto isolate_wrapper = std::make_shared<V8IsolateInstanceImpl>();
+#endif
   isolate_wrapper->InitIsolate(nullptr, false);
   auto isolate = isolate_wrapper->Isolate();
   V8ContextWrapperImpl context_wrapper(isolate_wrapper);
