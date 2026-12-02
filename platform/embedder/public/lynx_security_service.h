@@ -22,7 +22,9 @@ class LynxSecurityService
       public std::enable_shared_from_this<LynxSecurityService> {
  public:
   LynxSecurityService() = default;
-  ~LynxSecurityService() = default;
+  ~LynxSecurityService() override {
+    if (security_service_) lynx_security_service_release(security_service_);
+  }
 
   void InitIfNeeded() override {
     if (security_service_) {

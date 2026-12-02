@@ -8,7 +8,11 @@
 
 namespace lynx {
 namespace embedder {
-class LynxServiceBase : public fml::RefCountedThreadSafe<LynxServiceBase> {};
+class LynxServiceBase : public fml::RefCountedThreadSafe<LynxServiceBase> {
+ public:
+  // Release() deletes through this type; dispatch derived service finalizers.
+  virtual ~LynxServiceBase() = default;
+};
 }  // namespace embedder
 }  // namespace lynx
 

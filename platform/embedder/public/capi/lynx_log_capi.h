@@ -38,7 +38,7 @@ LYNX_CAPI_EXPORT void lynx_log_set_minimum_level(
 
 // Retrieves the current minimum log level.
 // @return The current minimum log level.
-LYNX_CAPI_EXPORT lynx_log_level_e lynx_log_get_minimum_level();
+LYNX_CAPI_EXPORT lynx_log_level_e lynx_log_get_minimum_level(void);
 
 // Writes a log message to the Lynx logging system.
 // This function supports printf-style formatting.

@@ -14,10 +14,13 @@
 
 LYNX_EXTERN_C_BEGIN
 
+// Pointer arguments replacing legacy C++ references are borrowed, non-null,
+// and read only during the call. Their machine ABI remains pointer-based.
+
 typedef void* NativeWindow;
 
 typedef struct lynx_view_builder_t lynx_view_builder_t;
-LYNX_CAPI_EXPORT lynx_view_builder_t* lynx_view_builder_create();
+LYNX_CAPI_EXPORT lynx_view_builder_t* lynx_view_builder_create(void);
 
 // Sets the screen size and pixel ratio for the LynxView being built. This
 // function allows you to specify the screen size and pixel ratio of the device
@@ -25,18 +28,18 @@ LYNX_CAPI_EXPORT lynx_view_builder_t* lynx_view_builder_create();
 // screen size affects the layout and rendering of the LynxView, and the pixel
 // ratio is used to adjust the rendering quality of high - DPI displays.
 LYNX_CAPI_EXPORT void lynx_view_builder_set_screen_size(
-    lynx_view_builder_t*, const float& width, const float& height,
-    const float& pixel_ratio);
+    lynx_view_builder_t*, const float* width, const float* height,
+    const float* pixel_ratio);
 
 // Set the initial position and size of the LynxView. This function allows you
 // to specify the initial position and dimensions of the LynxView being built
 // using the provided builder. The position is defined by the `x` and `y`
 // coordinates, and the size is defined by the `width` and `height` parameters.
 LYNX_CAPI_EXPORT void lynx_view_builder_set_frame(lynx_view_builder_t*,
-                                                  const float& x,
-                                                  const float& y,
-                                                  const float& width,
-                                                  const float& height);
+                                                  const float* x,
+                                                  const float* y,
+                                                  const float* width,
+                                                  const float* height);
 
 // Sets the font scaling ratio for the LynxView being built. This function
 // allows you to specify a scaling factor for the font size within the LynxView.
@@ -44,7 +47,7 @@ LYNX_CAPI_EXPORT void lynx_view_builder_set_frame(lynx_view_builder_t*,
 // example, a value of 1.5 will increase the text size by 50%, while 0.8 will
 // reduce it by 20%.
 LYNX_CAPI_EXPORT void lynx_view_builder_set_font_scale(lynx_view_builder_t*,
-                                                       const float& scale);
+                                                       const float* scale);
 
 // Controls whether the LynxView creates and runs a JavaScript runtime.
 LYNX_CAPI_EXPORT void lynx_view_builder_set_enable_js_runtime(

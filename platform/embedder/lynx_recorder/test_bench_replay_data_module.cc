@@ -166,8 +166,9 @@ std::string TestBenchReplayDataModule::GetRecordDataLocked() {
     }
     if (!new_dom.HasMember(module_name)) {
       rapidjson::Value new_values(rapidjson::kArrayType);
-      new_dom.AddMember(rapidjson::StringRef(module_name), new_values,
-                        allocator);
+      rapidjson::Value module_name_key(module_name.c_str(), module_name.size(),
+                                       allocator);
+      new_dom.AddMember(module_name_key, new_values, allocator);
     }
     std::string method_name;
     if (obj.HasMember("Method Name") && obj["Method Name"].IsString()) {

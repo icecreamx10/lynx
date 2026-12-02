@@ -14,6 +14,9 @@
 
 LYNX_EXTERN_C_BEGIN
 
+// Pointer arguments replacing legacy C++ references are borrowed, non-null,
+// and read only during the call. Their machine ABI remains pointer-based.
+
 // LynxView is the main entry point for rendering and interacting with Lynx.
 // It provides methods for loading and rendering templates, updating data, and
 // sending events. Users should call lynx_view_release() to release the LynxView
@@ -84,22 +87,22 @@ LYNX_CAPI_EXPORT void lynx_view_send_global_event(lynx_view_t*,
 // the screen-related properties of an existing LynxView, including the screen
 // width, height, and pixel ratio.
 LYNX_CAPI_EXPORT void lynx_view_update_screen_metrics(lynx_view_t*,
-                                                      const float& width,
-                                                      const float& height,
-                                                      const float& pixel_ratio);
+                                                      const float* width,
+                                                      const float* height,
+                                                      const float* pixel_ratio);
 
 // Updates the position and size of the LynxView. This function allows you to
 // change the position and dimensions of an existing LynxView. The position is
 // defined by the `x` and `y` coordinates of the top-left corner of the view,
 // and the size is defined by the `width` and `height` parameters.
-LYNX_CAPI_EXPORT void lynx_view_set_frame(lynx_view_t*, const float& x,
-                                          const float& y, const float& width,
-                                          const float& height);
+LYNX_CAPI_EXPORT void lynx_view_set_frame(lynx_view_t*, const float* x,
+                                          const float* y, const float* width,
+                                          const float* height);
 
 // Changing the font scaling ratio in client settings will automatically change
 // the text size.
 LYNX_CAPI_EXPORT void lynx_view_set_font_scale(lynx_view_t*,
-                                               const float& font_scale);
+                                               const float* font_scale);
 
 // Set the parent window of the LynxView.
 LYNX_CAPI_EXPORT void lynx_view_set_parent(lynx_view_t*, NativeWindow parent);

@@ -6,6 +6,7 @@
 
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "platform/embedder/core/lynx_template_renderer.h"
 #include "platform/embedder/fetcher/lynx_resource_fetcher_holder.h"
@@ -21,6 +22,9 @@
 #endif
 
 struct lynx_view_t {
+#if defined(ENABLE_GTK_HOST)
+  bool releasing = false;
+#endif
   std::unique_ptr<lynx::pub::LynxEventSimulationProxy> event_simulation_proxy =
       nullptr;
   std::unique_ptr<lynx::embedder::LynxTemplateRenderer> lynx_template_renderer =
@@ -31,6 +35,12 @@ struct lynx_view_t {
       lynx_logbox_wrapper = nullptr;
 #endif
 #if ENABLE_NAPI_BINDING
+#if defined(ENABLE_GTK_HOST)
+  // Registrations belong to the view, including across full-template runtime
+  // replacements. Per-runtime delegates hold their own references as well.
+  std::vector<std::shared_ptr<lynx_runtime_lifecycle_observer_t>>
+      runtime_lifecycle_observers;
+#endif
   std::shared_ptr<lynx::embedder::LynxModuleManagerNAPI> lynx_module_manager =
       nullptr;
   std::shared_ptr<lynx::embedder::ExtensionModuleFactoryImpl>

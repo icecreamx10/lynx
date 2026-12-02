@@ -12,7 +12,7 @@
 
 #include "capi/lynx_event_reporter_service_capi.h"
 #include "capi/lynx_service_center_capi.h"
-#include "lynx/base/include/value/lynx_api_types.h"
+#include "base/include/value/lynx_api_types.h"
 #include "lynx_service_center.h"
 
 namespace lynx {
@@ -23,7 +23,9 @@ class LynxEventReporterService
       public std::enable_shared_from_this<LynxEventReporterService> {
  public:
   LynxEventReporterService() = default;
-  ~LynxEventReporterService() = default;
+  ~LynxEventReporterService() override {
+    if (event_reporter_service_) lynx_event_reporter_service_release(event_reporter_service_);
+  }
 
   void InitIfNeeded() override {
     if (event_reporter_service_) {
@@ -41,28 +43,28 @@ class LynxEventReporterService
     lynx_event_reporter_service_bind(
         event_reporter_service_,
         [](lynx_event_reporter_service_t* event_reporter_service,
-           const char* event_name, const lynx_value& params) {
+           const char* event_name, const lynx_value* params) {
           std::weak_ptr<LynxEventReporterService>* weak_ptr =
               reinterpret_cast<std::weak_ptr<LynxEventReporterService>*>(
                   lynx_event_reporter_service_get_user_data(
                       event_reporter_service));
           auto shared_event_reporter_service = weak_ptr->lock();
           if (shared_event_reporter_service) {
-            shared_event_reporter_service->OnEvent(event_name, params);
+            shared_event_reporter_service->OnEvent(event_name, *params);
           }
         });
 
     lynx_event_reporter_service_bind_performance_report_func(
         event_reporter_service_,
         [](lynx_event_reporter_service_t* event_reporter_service,
-           const lynx_value& params) {
+           const lynx_value* params) {
           std::weak_ptr<LynxEventReporterService>* weak_ptr =
               reinterpret_cast<std::weak_ptr<LynxEventReporterService>*>(
                   lynx_event_reporter_service_get_user_data(
                       event_reporter_service));
           auto shared_event_reporter_service = weak_ptr->lock();
           if (shared_event_reporter_service) {
-            shared_event_reporter_service->OnPerformanceEvent(params);
+            shared_event_reporter_service->OnPerformanceEvent(*params);
           }
         });
   }

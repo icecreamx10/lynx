@@ -8,6 +8,9 @@
 #include "platform/embedder/lynx_devtool/devtool_env_embedder.h"
 #include "third_party/debug_router/src/debug_router/native/core/debug_router_core.h"
 #endif
+#if defined(JS_ENGINE_TYPE) && JS_ENGINE_TYPE == 0
+#include "core/runtime/js/jsi/v8/v8_platform_data.h"
+#endif
 #include "platform/embedder/module/global_module_registry.h"
 #include "platform/embedder/public/capi/lynx_env_capi.h"
 
@@ -123,5 +126,11 @@ LYNX_EXTERN_C void lynx_env_register_extension_module(
 #if ENABLE_NAPI_BINDING
   lynx::embedder::GlobalModuleRegistry::GetInstance().RegisterExtensionModule(
       name, creator, is_lazy_create, opaque);
+#endif
+}
+
+LYNX_EXTERN_C void lynx_env_set_node_platform(void* platform) {
+#if defined(JS_ENGINE_TYPE) && JS_ENGINE_TYPE == 0
+  lynx::runtime::js::V8PlatformData::SetV8Platform(platform);
 #endif
 }

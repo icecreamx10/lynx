@@ -12,17 +12,20 @@
 
 LYNX_EXTERN_C_BEGIN
 
+// Pointer arguments replacing legacy C++ references are borrowed, non-null,
+// and read only during the call. Their machine ABI remains pointer-based.
+
 // Forward declaration of the lynx_event_reporter_service_t struct.
 typedef struct lynx_event_reporter_service_t lynx_event_reporter_service_t;
 
 // Define a function pointer type for event reporter handling.
 typedef void (*lynx_event_report_func)(lynx_event_reporter_service_t*,
                                        const char* event_name,
-                                       const lynx_value& params);
+                                       const lynx_value* params);
 
 // Define a function pointer type for performance event reporter handling.
 typedef void (*lynx_performance_event_report_func)(
-    lynx_event_reporter_service_t*, const lynx_value& params);
+    lynx_event_reporter_service_t*, const lynx_value* params);
 
 // Creates a new event reporter service instance.
 LYNX_CAPI_EXPORT lynx_event_reporter_service_t*
@@ -54,13 +57,13 @@ LYNX_CAPI_EXPORT void lynx_event_reporter_service_release(
 // Call the event reporter handler associated with the event reporter service.
 LYNX_CAPI_EXPORT void lynx_event_reporter_service_on_event(
     lynx_event_reporter_service_t* event_report_service, const char* event_name,
-    const lynx_value& params);
+    const lynx_value* params);
 
 // Call the event reporter handler associated with the performance event
 // reporter service.
 LYNX_CAPI_EXPORT void lynx_event_reporter_service_on_performance_event(
     lynx_event_reporter_service_t* event_report_service,
-    const lynx_value& params);
+    const lynx_value* params);
 
 LYNX_EXTERN_C_END
 

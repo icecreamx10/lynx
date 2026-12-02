@@ -15,6 +15,10 @@
 #include "clay/lynx_adaptor/resource_loader_embedder.h"
 #include "clay/net/loader/resource_loader_creator_service.h"
 #include "clay/ui/component/view_context.h"
+#if defined(ENABLE_GTK_HOST)
+#include "clay/shell/common/services/drag_drop_service.h"
+#include "clay/ui/component/page_view.h"
+#endif
 #include "core/base/threading/task_runner_manufactor.h"
 #include "platform/embedder/public/capi/lynx_generic_resource_fetcher_capi.h"
 #include "platform/embedder/public/capi/lynx_memory_capi.h"
@@ -27,7 +31,9 @@ std::unique_ptr<LynxUIRenderer> LynxUIRenderer::CreateWindowlessUIRenderer(
   return std::make_unique<LynxUIRendererWindowless>(builder);
 }
 
-LynxUIRendererWindowless::LynxUIRendererWindowless(lynx_view_builder_t* builder)
+LynxUIRendererWindowless::LynxUIRendererWindowless(
+    lynx_view_builder_t* builder,
+    std::function<void(clay::ServiceManager&)> initialize_services)
     : LynxUIRenderer(builder) {
 #if !defined(OS_WIN)
   base::UIThread::Init();
@@ -81,7 +87,7 @@ LynxUIRendererWindowless::LynxUIRendererWindowless(lynx_view_builder_t* builder)
 
   headless_engine_ = std::make_unique<clay::ClayHeadlessEngine>(
       icu_data_path, windowless_renderer_->GetRendererConfig(), &description_,
-      windowless_renderer_.get());
+      windowless_renderer_.get(), std::move(initialize_services));
   headless_engine_->SetHeadlessDelegate(this);
 
   auto* view_context =
@@ -176,6 +182,46 @@ void LynxUIRendererWindowless::SetFrame(float x, float y, float width,
                                           height_ * pixel_ratio_, pixel_ratio_);
   }
 }
+
+#if defined(ENABLE_GTK_HOST)
+std::function<bool()> LynxUIRendererWindowless::CaptureDropTarget(float x, float y) {
+  if (!RunsTaskOnCurrentThread()) return [] { return false; };
+  auto* context = static_cast<clay::ViewContext*>(headless_engine_->GetViewContext());
+  auto* page = context ? context->GetPageView() : nullptr;
+  if (!page) return [] { return false; };
+  const auto point = page->ConvertFrom<clay::kPixelTypePhysical>(clay::FloatPoint(x, y));
+  auto* view = page->FindViewByViewId(page->GetViewIdForLocation(point.x(), point.y()));
+  if (!view) return [] { return false; };
+  return [page = page->GetWeakPtr(), target = view->GetWeakPtr(), x, y] {
+    if (!page || !target || !target->attach_to_tree()) return false;
+    auto* root = static_cast<clay::PageView*>(page.get());
+    const auto point = root->ConvertFrom<clay::kPixelTypePhysical>(clay::FloatPoint(x, y));
+    return root->FindViewByViewId(root->GetViewIdForLocation(point.x(), point.y())) == target.get();
+  };
+}
+void LynxUIRendererWindowless::DragEnterAndOver(float x, float y) {
+  clay::Puppet<clay::Owner::kPlatform, clay::DragDropService> service =
+      headless_engine_->GetServiceManager()->GetService<clay::DragDropService>();
+  service.Act([x, y](auto& impl) { impl.OnPlatformDragEnterAndOver(clay::FloatPoint(x, y)); });
+}
+void LynxUIRendererWindowless::DragLeave() {
+  clay::Puppet<clay::Owner::kPlatform, clay::DragDropService> service =
+      headless_engine_->GetServiceManager()->GetService<clay::DragDropService>();
+  service.Act([](auto& impl) { impl.OnPlatformDragLeave(); });
+}
+void LynxUIRendererWindowless::DragDrop(float x, float y, bool files, std::string text,
+    std::list<std::unordered_map<std::string, std::string>> metadata,
+    std::function<bool()> target_guard) {
+  clay::Puppet<clay::Owner::kPlatform, clay::DragDropService> service =
+      headless_engine_->GetServiceManager()->GetService<clay::DragDropService>();
+  service.Act([x, y, files, text = std::move(text), metadata = std::move(metadata),
+               target_guard = std::move(target_guard)](auto& impl) {
+    if (!target_guard()) { impl.OnPlatformDragLeave(); return; }
+    impl.OnPlatformDragDrop(clay::FloatPoint(x, y),
+        files ? clay::kDragFileType : clay::kDragTextType, text, metadata);
+  });
+}
+#endif
 
 void LynxUIRendererWindowless::Reset() {
   if (auto* vc =

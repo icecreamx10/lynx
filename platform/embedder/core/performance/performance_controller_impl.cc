@@ -26,7 +26,7 @@ void PerformanceControllerImpl::OnPerformanceEvent(
     if (reporter_service) {
       has_reported = true;
       lynx_event_reporter_service_on_performance_event(reporter_service,
-                                                       entry.value());
+                                                       &entry.value());
     }
   }
   if (!has_reported) {

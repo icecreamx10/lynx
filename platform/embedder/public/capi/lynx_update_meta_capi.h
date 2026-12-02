@@ -16,7 +16,7 @@ LYNX_EXTERN_C_BEGIN
 // template data and globalProps, among others.
 typedef struct lynx_update_meta_t lynx_update_meta_t;
 
-LYNX_CAPI_EXPORT lynx_update_meta_t* lynx_update_meta_create();
+LYNX_CAPI_EXPORT lynx_update_meta_t* lynx_update_meta_create(void);
 // The content of the data to update the template.
 LYNX_CAPI_EXPORT void lynx_update_meta_set_update_data(
     lynx_update_meta_t*, lynx_template_data_t* data);

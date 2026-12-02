@@ -5,6 +5,7 @@
 #define PLATFORM_EMBEDDER_LYNX_VIEW_CLIENTS_H_
 
 #include <list>
+#include <functional>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -21,10 +22,11 @@ namespace embedder {
 class LynxViewClients : public TemplateRendererClient {
  public:
   explicit LynxViewClients(lynx_view_t* lynx_view);
-  virtual ~LynxViewClients() = default;
+  virtual ~LynxViewClients() { Clear(); }
 
   void AddClient(lynx_view_client_t* client);
   void RemoveClient(lynx_view_client_t* client);
+  void Clear();
 
   void OnLoaded(const std::string& url) override;
   void OnRuntimeReady() override;
@@ -68,8 +70,30 @@ class LynxViewClients : public TemplateRendererClient {
                      int64_t frame_finish_time_in_ns);
 
  private:
+  void DispatchClientCallbacks(std::function<void(lynx_view_client_t*)> callback);
   lynx_view_t* lynx_view_;
+#if defined(ENABLE_GTK_HOST)
+  struct Registration {
+    lynx_view_client_t* client;
+  };
+  std::list<std::shared_ptr<Registration>> clients_;
+#else
   std::list<lynx_view_client_t*> clients_;
+#endif
+
+  template <typename Callback>
+  void ForEachClient(Callback callback) {
+#if defined(ENABLE_GTK_HOST)
+    // Callback reentry may remove/release clients or clear the host. Copies of
+    // registration tokens survive dispatch; removed entries are never invoked.
+    auto snapshot = clients_;
+    for (const auto& entry : snapshot) {
+      if (entry->client) callback(entry->client);
+    }
+#else
+    for (auto* client : clients_) callback(client);
+#endif
+  }
 };
 }  // namespace embedder
 }  // namespace lynx

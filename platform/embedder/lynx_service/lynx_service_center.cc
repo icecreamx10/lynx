@@ -18,11 +18,14 @@ LYNX_EXTERN_C void lynx_service_register_service(
   lynx::embedder::LynxServiceBase* service_base =
       reinterpret_cast<lynx::embedder::LynxServiceBase*>(service);
   auto it = service_center->services.find(type);
-  if (it != service_center->services.end() && it->second) {
-    it->second->Release();
+  if (it != service_center->services.end() && it->second == service_base) {
+    return;  // Re-registering the center's borrowed handle is idempotent.
   }
+  auto* previous = it == service_center->services.end() ? nullptr : it->second;
   service_base->AddRef();
   service_center->services[type] = service_base;
+  // Publish the replacement before invoking a potentially reentrant finalizer.
+  if (previous) previous->Release();
 }
 
 LYNX_EXTERN_C void lynx_service_unregister_service(
@@ -33,8 +36,9 @@ LYNX_EXTERN_C void lynx_service_unregister_service(
   }
   auto it = service_center->services.find(type);
   if (it != service_center->services.end() && it->second == service) {
-    it->second->Release();
+    auto* previous = it->second;
     service_center->services.erase(it);
+    previous->Release();
   }
 }
 

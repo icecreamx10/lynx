@@ -4,7 +4,6 @@
 #ifndef PLATFORM_EMBEDDER_PUBLIC_LYNX_WINDOWLESS_RENDERER_H_
 #define PLATFORM_EMBEDDER_PUBLIC_LYNX_WINDOWLESS_RENDERER_H_
 
-#include <cstdbool>
 #include <memory>
 
 #include "capi/lynx_types.h"

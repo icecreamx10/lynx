@@ -53,8 +53,9 @@ class LynxReporterServiceObserver : public LynxEventReporterObserver {
               lynx_service_get_service(service_center,
                                        kServiceTypeEventReporter));
       if (reporter_service) {
+        const lynx_value params = props.Value();
         lynx_event_reporter_service_on_event(reporter_service,
-                                             event_name.c_str(), props.Value());
+                                             event_name.c_str(), &params);
       }
     }
   }

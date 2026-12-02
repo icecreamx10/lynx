@@ -7,7 +7,12 @@
 #include <memory>
 
 #include "core/public/ui_delegate.h"
+#if defined(ENABLE_GTK_HOST)
+#include "base/include/fml/task_runner.h"
+#endif
 #include "platform/embedder/lynx_view_builder_priv.h"
+
+struct lynx_view_t;
 
 namespace lynx {
 namespace embedder {
@@ -31,6 +36,17 @@ class LynxUIRenderer {
 
   LynxUIRenderer(const LynxUIRenderer&) = delete;
   LynxUIRenderer& operator=(const LynxUIRenderer&) = delete;
+
+  // Called after the public view and template renderer are ready.
+  virtual void OnViewCreated(lynx_view_t* view) {}
+
+  // Retire callbacks/input immediately while runtime detach finishes.
+  virtual void OnViewReleased() {}
+#if defined(ENABLE_GTK_HOST)
+  // Return true when GTK has drained the supplied runtime completion fence.
+  virtual bool WaitForRuntimeDetach(
+      const fml::RefPtr<fml::TaskRunner>& runner) { return false; }
+#endif
 
   virtual void SetParent(NativeWindow parent) = 0;
 

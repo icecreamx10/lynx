@@ -19,7 +19,7 @@ LYNX_EXTERN_C_BEGIN
 // priority relationship is as follows: bundle > binary_data > url.
 typedef struct lynx_load_meta_t lynx_load_meta_t;
 
-LYNX_CAPI_EXPORT lynx_load_meta_t* lynx_load_meta_create();
+LYNX_CAPI_EXPORT lynx_load_meta_t* lynx_load_meta_create(void);
 
 // The file path of the template.
 LYNX_CAPI_EXPORT void lynx_load_meta_set_url(lynx_load_meta_t*, const char*);

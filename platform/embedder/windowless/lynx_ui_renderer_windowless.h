@@ -4,7 +4,10 @@
 #ifndef PLATFORM_EMBEDDER_WINDOWLESS_LYNX_UI_RENDERER_WINDOWLESS_H_
 #define PLATFORM_EMBEDDER_WINDOWLESS_LYNX_UI_RENDERER_WINDOWLESS_H_
 
+#include <list>
 #include <memory>
+#include <string>
+#include <unordered_map>
 #include <thread>
 
 #include "clay/lynx_adaptor/ui_delegate_clay.h"
@@ -19,7 +22,9 @@ namespace embedder {
 class LynxUIRendererWindowless : public LynxUIRenderer,
                                  public HeadlessDelegate {
  public:
-  explicit LynxUIRendererWindowless(lynx_view_builder_t* builder);
+  explicit LynxUIRendererWindowless(
+      lynx_view_builder_t* builder,
+      std::function<void(clay::ServiceManager&)> initialize_services = {});
   ~LynxUIRendererWindowless() override;
 
   bool RunsTaskOnCurrentThread() const;
@@ -38,6 +43,50 @@ class LynxUIRendererWindowless : public LynxUIRenderer,
   void OnEnterForeground() override;
 
   void OnEnterBackground() override;
+
+#if defined(ENABLE_GTK_HOST)
+  std::function<bool()> CaptureDropTarget(float x, float y);
+  void DragEnterAndOver(float x, float y);
+  void DragLeave();
+  void DragDrop(float x, float y, bool files, std::string text,
+                std::list<std::unordered_map<std::string, std::string>> metadata,
+                std::function<bool()> target_guard);
+#if defined(ENABLE_ACCESSIBILITY)
+  void SetGtkSemanticsEnabled(bool enabled) {
+    headless_engine_->SetGtkSemanticsEnabled(enabled);
+  }
+  void DispatchGtkTextEdits(uint64_t generation, int id, uint64_t identity,
+      uint64_t revision, std::vector<clay::GtkSemanticsTextEdit> edits, std::function<void(uint64_t)> complete) {
+    headless_engine_->DispatchGtkTextEdits(generation, id, identity, revision, std::move(edits), std::move(complete));
+  }
+  void DispatchGtkTextSelection(uint64_t generation, int id, uint64_t identity,
+                                uint64_t revision, int base, int extent, std::function<void(bool, uint64_t)> complete = {}) {
+    headless_engine_->DispatchGtkTextSelection(generation, id, identity, revision, base, extent, std::move(complete));
+  }
+  void DispatchGtkSemanticsAction(uint64_t generation, int id, uint64_t identity, int action) {
+    headless_engine_->DispatchGtkSemanticsAction(generation, id, identity, action);
+  }
+#endif
+  bool OverlayAcceptsInput(double x, double y) {
+    return headless_engine_->OverlayAcceptsInput(x, y);
+  }
+  void SetGtkHostCallbacks(clay::GtkHostCallbacks callbacks) {
+    headless_engine_->SetGtkHostCallbacks(std::move(callbacks));
+  }
+  bool UpdateGtkEditingState(int client, const std::string& text,
+                             int selection_base, int selection_extent,
+                             int composing_base, int composing_extent) {
+    return headless_engine_->UpdateGtkEditingState(
+        client, text, selection_base, selection_extent, composing_base,
+        composing_extent);
+  }
+#endif
+
+#if defined(ENABLE_GTK_HOST) && defined(ENABLE_SKITY)
+  bool SuspendGLSurface() { return headless_engine_->SuspendGLSurface(); }
+  bool ResumeGLSurface() { return headless_engine_->ResumeGLSurface(); }
+  void RequestPaint() { headless_engine_->RequestPaint(); }
+#endif
 
   void InjectBubbleEvent(const char* params) override {}
 #if defined(OS_WIN) || defined(OS_MAC) || defined(OS_LINUX) || \

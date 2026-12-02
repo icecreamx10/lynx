@@ -4,6 +4,8 @@
 #ifndef PLATFORM_EMBEDDER_PUBLIC_CAPI_LYNX_EXPORT_H_
 #define PLATFORM_EMBEDDER_PUBLIC_CAPI_LYNX_EXPORT_H_
 
+#include <stdbool.h>
+
 #ifdef _WIN32
 #ifndef lynx_EXPORTS
 #define LYNX_CAPI_EXPORT __declspec(dllimport)

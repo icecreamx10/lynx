@@ -21,26 +21,29 @@ LYNX_EXTERN_C lynx_view_builder_t* lynx_view_builder_create() {
 }
 
 LYNX_EXTERN_C void lynx_view_builder_set_screen_size(
-    lynx_view_builder_t* builder, const float& width, const float& height,
-    const float& pixel_ratio) {
-  builder->screen_size.width = width;
-  builder->screen_size.height = height;
-  builder->screen_size.pixel_ratio = pixel_ratio;
+    lynx_view_builder_t* builder, const float* width, const float* height,
+    const float* pixel_ratio) {
+  if (!builder || !width || !height || !pixel_ratio) return;
+  builder->screen_size.width = *width;
+  builder->screen_size.height = *height;
+  builder->screen_size.pixel_ratio = *pixel_ratio;
 }
 
 LYNX_EXTERN_C void lynx_view_builder_set_frame(lynx_view_builder_t* builder,
-                                               const float& x, const float& y,
-                                               const float& width,
-                                               const float& height) {
-  builder->frame.x = x;
-  builder->frame.y = y;
-  builder->frame.width = width;
-  builder->frame.height = height;
+                                               const float* x, const float* y,
+                                               const float* width,
+                                               const float* height) {
+  if (!builder || !x || !y || !width || !height) return;
+  builder->frame.x = *x;
+  builder->frame.y = *y;
+  builder->frame.width = *width;
+  builder->frame.height = *height;
 }
 
 LYNX_EXTERN_C void lynx_view_builder_set_font_scale(
-    lynx_view_builder_t* builder, const float& scale) {
-  builder->font_scale = scale;
+    lynx_view_builder_t* builder, const float* scale) {
+  if (!builder || !scale) return;
+  builder->font_scale = *scale;
 }
 
 LYNX_EXTERN_C void lynx_view_builder_set_enable_js_runtime(

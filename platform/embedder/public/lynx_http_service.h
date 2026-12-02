@@ -157,7 +157,9 @@ class LynxHttpService : public LynxServiceBase,
                         public std::enable_shared_from_this<LynxHttpService> {
  public:
   LynxHttpService() = default;
-  ~LynxHttpService() = default;
+  ~LynxHttpService() override {
+    if (http_service_) lynx_http_service_release(http_service_);
+  }
 
   void InitIfNeeded() override {
     if (http_service_) {

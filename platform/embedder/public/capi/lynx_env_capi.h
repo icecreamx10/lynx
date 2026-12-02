@@ -11,13 +11,13 @@
 LYNX_EXTERN_C_BEGIN
 
 // Retrieves the SDK version of Lynx sdk.
-LYNX_CAPI_EXPORT const char* lynx_env_get_sdk_version();
+LYNX_CAPI_EXPORT const char* lynx_env_get_sdk_version(void);
 
 // Sets the ICU data path for the LynxEnv.
 LYNX_CAPI_EXPORT void lynx_env_set_icu_data_path(const char* icu_data_path);
 
 // Retrieves the ICU data path for the LynxEnv.
-LYNX_CAPI_EXPORT const char* lynx_env_get_icu_data_path();
+LYNX_CAPI_EXPORT const char* lynx_env_get_icu_data_path(void);
 
 // Lynx devtools
 typedef void (*lynx_env_open_card_callback)(void* user_data, const char* url);
@@ -26,9 +26,9 @@ typedef void (*lynx_env_close_card_callback)(void* user_data);
 LYNX_CAPI_EXPORT void lynx_env_set_devtool_app_info(const char* name,
                                                     const char* value);
 LYNX_CAPI_EXPORT void lynx_env_enable_devtool(int enable);
-LYNX_CAPI_EXPORT int lynx_env_is_devtool_enabled();
+LYNX_CAPI_EXPORT int lynx_env_is_devtool_enabled(void);
 // Returns the local DebugRouter TCP port, or -1 before the listener is ready.
-LYNX_CAPI_EXPORT int lynx_env_get_devtool_local_port();
+LYNX_CAPI_EXPORT int lynx_env_get_devtool_local_port(void);
 LYNX_CAPI_EXPORT int lynx_env_connect_devtool(const char* url);
 LYNX_CAPI_EXPORT void lynx_env_set_open_card_callback(
     lynx_env_open_card_callback callback, void* user_data);
@@ -36,7 +36,7 @@ LYNX_CAPI_EXPORT void lynx_env_set_close_card_callback(
     lynx_env_close_card_callback callback, void* user_data);
 // logbox
 LYNX_CAPI_EXPORT void lynx_env_enable_logbox(int enable);
-LYNX_CAPI_EXPORT int lynx_env_is_logbox_enabled();
+LYNX_CAPI_EXPORT int lynx_env_is_logbox_enabled(void);
 // Global native module
 LYNX_CAPI_EXPORT void lynx_env_register_native_module(
     const char* name, napi_module_creator creator, void* opaque);
@@ -44,6 +44,8 @@ LYNX_CAPI_EXPORT void lynx_env_register_native_module(
 LYNX_CAPI_EXPORT void lynx_env_register_extension_module(
     const char* name, extension_module_creator creator, bool is_lazy_create,
     void* opaque);
+
+LYNX_CAPI_EXPORT void lynx_env_set_node_platform(void* platform);
 
 LYNX_EXTERN_C_END
 

@@ -23,7 +23,7 @@ typedef enum lynx_service_type_e {
 } lynx_service_type_e;
 
 // Retrieves the singleton instance of the Lynx service center.
-LYNX_CAPI_EXPORT lynx_service_center_t* lynx_service_get_center_instance();
+LYNX_CAPI_EXPORT lynx_service_center_t* lynx_service_get_center_instance(void);
 
 // Register a service with the Lynx service center. This function allows you to
 // register a service of a specific type with the Lynx service center. The

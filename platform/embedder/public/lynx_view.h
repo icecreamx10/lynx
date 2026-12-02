@@ -48,17 +48,18 @@ class LynxView {
     ~Builder() { lynx_view_builder_release(builder_); }
 
     Builder& SetScreenSize(float width, float height, float pixel_ratio) {
-      lynx_view_builder_set_screen_size(builder_, width, height, pixel_ratio);
+      lynx_view_builder_set_screen_size(builder_, &width, &height,
+                                        &pixel_ratio);
       return *this;
     }
 
     Builder& SetFrame(float x, float y, float width, float height) {
-      lynx_view_builder_set_frame(builder_, x, y, width, height);
+      lynx_view_builder_set_frame(builder_, &x, &y, &width, &height);
       return *this;
     }
 
     Builder& SetFontScale(float scale) {
-      lynx_view_builder_set_font_scale(builder_, scale);
+      lynx_view_builder_set_font_scale(builder_, &scale);
       return *this;
     }
 
@@ -281,7 +282,7 @@ class LynxView {
    * @param pixel_ratio The pixel ratio of the screen.
    */
   void UpdateScreenMetrics(float width, float height, float pixel_ratio) {
-    lynx_view_update_screen_metrics(lynx_view_, width, height, pixel_ratio);
+    lynx_view_update_screen_metrics(lynx_view_, &width, &height, &pixel_ratio);
   }
 
   /**
@@ -293,7 +294,7 @@ class LynxView {
    * @param height The height of the `LynxView`.
    */
   void SetFrame(float x, float y, float width, float height) {
-    lynx_view_set_frame(lynx_view_, x, y, width, height);
+    lynx_view_set_frame(lynx_view_, &x, &y, &width, &height);
   }
 
   /**
@@ -303,7 +304,7 @@ class LynxView {
    * @param scale The new font scaling ratio.
    */
   void SetFontScale(float scale) {
-    lynx_view_set_font_scale(lynx_view_, scale);
+    lynx_view_set_font_scale(lynx_view_, &scale);
   }
 
   /**

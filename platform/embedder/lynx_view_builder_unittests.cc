@@ -13,9 +13,10 @@
 TEST(LynxViewBuilder, Create) {
   lynx_view_builder_t* builder = lynx_view_builder_create();
 
-  lynx_view_builder_set_screen_size(builder, 100, 200, 1.0);
-  lynx_view_builder_set_frame(builder, 0, 0, 100, 200);
-  lynx_view_builder_set_font_scale(builder, 1.0);
+  const float zero = 0, width = 100, height = 200, scale = 1;
+  lynx_view_builder_set_screen_size(builder, &width, &height, &scale);
+  lynx_view_builder_set_frame(builder, &zero, &zero, &width, &height);
+  lynx_view_builder_set_font_scale(builder, &scale);
   lynx_view_builder_set_enable_js_runtime(builder, false);
 
   lynx_group_t* group = lynx_group_create("group");

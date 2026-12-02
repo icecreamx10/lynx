@@ -26,6 +26,9 @@ group("lynx_linux_group") {
     "../embedder:embedder",
     "../embedder/lynx_service",
   ]
+  if (enable_lynx_gtk) {
+    deps += [ "gtk:gtk_public_headers" ]
+  }
   if (enable_napi_binding) {
     deps += [
       "../../core/runtime/common/napi:napi_binding_quickjs",

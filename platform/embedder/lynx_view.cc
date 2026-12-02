@@ -2,6 +2,7 @@
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
 
+#include <atomic>
 #include <memory>
 
 #include "core/renderer/data/lynx_view_data_manager.h"
@@ -20,6 +21,9 @@
 #include "platform/embedder/lynx_devtool/devtool_env_embedder.h"
 #endif
 #include "platform/embedder/lynx_view_priv.h"
+#if defined(ENABLE_GTK_HOST)
+#include "platform/embedder/lynx_view_lifetime.h"
+#endif
 #include "platform/embedder/lynx_vsync_monitor_priv.h"
 #include "platform/embedder/module/global_module_registry.h"
 #include "platform/embedder/resource/lynx_resource_loader_embedder.h"
@@ -49,6 +53,17 @@ void SetupLogBoxWrapper(lynx_view_t* view, NativeWindow parent) {
 }
 
 }  // namespace
+#endif
+
+#if defined(ENABLE_GTK_HOST)
+namespace {
+std::atomic<size_t> pending_gtk_view_releases{0};
+}
+namespace lynx::embedder {
+bool HasPendingGtkViewReleases() {
+  return pending_gtk_view_releases.load() != 0;
+}
+}
 #endif
 
 namespace {
@@ -99,6 +114,10 @@ LYNX_EXTERN_C lynx_view_t* lynx_view_create(lynx_view_builder_t* builder,
   view->lynx_ui_renderer =
       lynx::embedder::LynxUIRenderer::CreateWithBuilder(builder);
 #endif
+  if (!view->lynx_ui_renderer) {
+    delete view;
+    return nullptr;
+  }
   // get UIDelegate from lynx_ui_renderer.
   auto* ui_delegate = view->lynx_ui_renderer->GetUIDelegate();
 
@@ -168,6 +187,14 @@ LYNX_EXTERN_C lynx_view_t* lynx_view_create(lynx_view_builder_t* builder,
         view->lynx_module_manager->SetupRuntimeLifecycleListener(proxy);
         module_manager->SetExtensionModuleFactory(view->extension_factory_);
         view->extension_factory_->OnRuntimeInit(js_runner);
+#if defined(ENABLE_GTK_HOST)
+        for (const auto& observer : view->runtime_lifecycle_observers) {
+          static_cast<lynx::shell::LynxBTSRuntimeProxyImpl*>(proxy.get())
+              ->AddLifecycleListener(std::make_unique<
+                  lynx::embedder::LynxRuntimeLifecycleListenerDelegate>(
+                  observer.get()));
+        }
+#endif
       }
 #else
       nullptr
@@ -202,6 +229,7 @@ LYNX_EXTERN_C lynx_view_t* lynx_view_create(lynx_view_builder_t* builder,
   }
   view->lynx_template_renderer->UpdateViewport(builder->frame.width, 1,
                                                builder->frame.height, 1, true);
+  view->lynx_ui_renderer->OnViewCreated(view);
   return view;
 }
 
@@ -254,7 +282,16 @@ LYNX_EXTERN_C void lynx_view_remove_client(lynx_view_t* view,
 LYNX_EXTERN_C void lynx_view_register_runtime_lifecycle_observer(
     lynx_view_t* view, lynx_runtime_lifecycle_observer_t* observer) {
 #if ENABLE_NAPI_BINDING
+#if defined(ENABLE_GTK_HOST)
+  if (!observer) return;
+  observer->AddRef();
+  view->runtime_lifecycle_observers.emplace_back(
+      observer, [](lynx_runtime_lifecycle_observer_t* value) { value->Release(); });
+#endif
   auto runtime_proxy = view->lynx_template_renderer->GetRuntimeProxy();
+  if (!runtime_proxy) {
+    return;
+  }
   static_cast<lynx::shell::LynxBTSRuntimeProxyImpl*>(runtime_proxy.get())
       ->AddLifecycleListener(
           std::make_unique<
@@ -310,6 +347,14 @@ LYNX_EXTERN_C void lynx_view_reload_template(
     view->lynx_logbox_wrapper->OnReload();
   }
 #endif
+#if defined(ENABLE_GTK_HOST)
+  // Reload replaces global props in the runtime. Keep the public update-data
+  // merge baseline aligned so later incremental updates cannot restore old
+  // fields, including after a full-template lifetime replacement.
+  if (global_props && global_props->template_data) {
+    view->global_props = global_props->template_data;
+  }
+#endif
   view->lynx_template_renderer->ReloadTemplate(
       data->template_data, nullptr,
       (global_props && global_props->template_data)
@@ -328,24 +373,27 @@ LYNX_EXTERN_C void lynx_view_send_global_event(lynx_view_t* view,
 }
 
 LYNX_EXTERN_C void lynx_view_update_screen_metrics(lynx_view_t* view,
-                                                   const float& width,
-                                                   const float& height,
-                                                   const float& pixel_ratio) {
+                                                   const float* width,
+                                                   const float* height,
+                                                   const float* pixel_ratio) {
+  if (!view || !width || !height || !pixel_ratio) return;
   view->lynx_template_renderer->UpdateScreenMetrics(
-      width * pixel_ratio, height * pixel_ratio, pixel_ratio);
-  view->lynx_ui_renderer->SetPixelRatio(pixel_ratio);
+      *width * *pixel_ratio, *height * *pixel_ratio, *pixel_ratio);
+  view->lynx_ui_renderer->SetPixelRatio(*pixel_ratio);
 }
 
-LYNX_EXTERN_C void lynx_view_set_frame(lynx_view_t* view, const float& x,
-                                       const float& y, const float& width,
-                                       const float& height) {
-  view->lynx_template_renderer->UpdateViewport(width, 1, height, 1, true);
-  view->lynx_ui_renderer->SetFrame(x, y, width, height);
+LYNX_EXTERN_C void lynx_view_set_frame(lynx_view_t* view, const float* x,
+                                       const float* y, const float* width,
+                                       const float* height) {
+  if (!view || !x || !y || !width || !height) return;
+  view->lynx_template_renderer->UpdateViewport(*width, 1, *height, 1, true);
+  view->lynx_ui_renderer->SetFrame(*x, *y, *width, *height);
 }
 
 LYNX_EXTERN_C void lynx_view_set_font_scale(lynx_view_t* view,
-                                            const float& font_scale) {
-  view->lynx_template_renderer->UpdateFontScale(font_scale);
+                                            const float* font_scale) {
+  if (!view || !font_scale) return;
+  view->lynx_template_renderer->UpdateFontScale(*font_scale);
 }
 
 LYNX_EXTERN_C void lynx_view_set_parent(lynx_view_t* view,
@@ -416,6 +464,11 @@ LYNX_EXTERN_C void lynx_view_register_ime_handler(lynx_view_t* view,
 }
 
 LYNX_EXTERN_C void lynx_view_release(lynx_view_t* view) {
+#if defined(ENABLE_GTK_HOST)
+  if (view->releasing) return;
+  view->releasing = true;
+  ++pending_gtk_view_releases;
+#endif
   view->user_data = nullptr;
 #if ENABLE_NAPI_BINDING
   // Detach napi modules.
@@ -432,11 +485,34 @@ LYNX_EXTERN_C void lynx_view_release(lynx_view_t* view) {
     view->lynx_logbox_wrapper.reset();
   }
 #endif
-  // Destroy template renderer and ui renderer.
+#if defined(ENABLE_GTK_HOST)
+  // No public client may be called after release returns. Keep its adapter
+  // alive for internal frame callbacks until native disposal completes.
+  view->lynx_view_clients->Clear();
+  view->lynx_ui_renderer->OnViewReleased();
+  auto runtime_runner = view->lynx_template_renderer->GetRuntimeTaskRunner();
+#endif
   view->lynx_template_renderer.reset();
+#if defined(ENABLE_GTK_HOST)
+  // Native modules on the shared JS thread can synchronously request GTK
+  // work, including for another live view. The retired GTK host drains that
+  // work while waiting for detach, instead of blocking GTK on PostSyncTask.
+  // Release still returns only after runtime finalizers and native disposal.
+  if (runtime_runner &&
+      !view->lynx_ui_renderer->WaitForRuntimeDetach(runtime_runner))
+    runtime_runner->PostSyncTask([]() {});
+#endif
+#if defined(ENABLE_GTK_HOST)
+  view->lynx_ui_renderer.reset();
+  view->lynx_view_clients.reset();
+#else
   view->lynx_view_clients.reset();
   view->lynx_ui_renderer.reset();
+#endif
   delete view;
+#if defined(ENABLE_GTK_HOST)
+  --pending_gtk_view_releases;
+#endif
 }
 
 namespace {

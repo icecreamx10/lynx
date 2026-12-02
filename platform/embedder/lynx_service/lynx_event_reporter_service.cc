@@ -47,8 +47,8 @@ LYNX_EXTERN_C void lynx_event_reporter_service_release(
 
 LYNX_EXTERN_C void lynx_event_reporter_service_on_event(
     lynx_event_reporter_service_t* event_reporter_service,
-    const char* event_name, const lynx_value& params) {
-  if (event_reporter_service && event_reporter_service->report_func) {
+    const char* event_name, const lynx_value* params) {
+  if (params && event_reporter_service && event_reporter_service->report_func) {
     event_reporter_service->report_func(event_reporter_service, event_name,
                                         params);
   }
@@ -56,8 +56,8 @@ LYNX_EXTERN_C void lynx_event_reporter_service_on_event(
 
 LYNX_EXTERN_C void lynx_event_reporter_service_on_performance_event(
     lynx_event_reporter_service_t* event_reporter_service,
-    const lynx_value& params) {
-  if (event_reporter_service &&
+    const lynx_value* params) {
+  if (params && event_reporter_service &&
       event_reporter_service->performance_report_func) {
     event_reporter_service->performance_report_func(event_reporter_service,
                                                     params);

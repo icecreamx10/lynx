@@ -4,6 +4,9 @@
 #ifndef PLATFORM_EMBEDDER_CORE_LYNX_TEMPLATE_RENDERER_H_
 #define PLATFORM_EMBEDDER_CORE_LYNX_TEMPLATE_RENDERER_H_
 
+#include <atomic>
+#include <deque>
+#include <cstdint>
 #include <list>
 #include <memory>
 #include <string>
@@ -137,6 +140,10 @@ class LynxTemplateRenderer : public devtool::LynxDevToolProxy {
   base::LynxEntityId GetViewId() const { return log_context_.view_id; }
 
   void Reset(bool wait_for_runtime_detach = true);
+
+  // Hold runners across renderer destruction to finish runtime detach before
+  // disposing native resources, without blocking the host event loop.
+  fml::RefPtr<fml::TaskRunner> GetRuntimeTaskRunner() const;
 
   void SetTemplateVerification(TemplateVerification verification) {
     template_verification_ = verification;
@@ -283,6 +290,31 @@ class LynxTemplateRenderer : public devtool::LynxDevToolProxy {
   void UpdateGenericInfoWithUrl(const std::string& url);
   void ClearGenericInfo(int32_t instance_id);
 
+#if defined(ENABLE_GTK_HOST)
+  // A new template owns a new engine/runtime; data ReloadTemplate keeps it.
+  void ScheduleTemplateLoad(std::function<void()> load);
+  bool DeferTemplateOperation(std::function<void()> operation);
+  void DrainTemplateOperations();
+  fml::RefPtr<fml::TaskRunner> template_ui_runner_;
+  std::deque<std::function<void()>> template_operations_;
+  // Outlives the renderer while user callbacks unwind on the GTK UI thread.
+  std::shared_ptr<std::atomic_bool> template_alive_ =
+      std::make_shared<std::atomic_bool>(true);
+  bool template_transition_pending_ = false;
+  bool draining_template_operations_ = false;
+  bool template_load_started_ = false;
+  // Reject a late URL response after a newer root-template load request.
+  std::atomic<uint64_t> template_request_generation_{0};
+  bool default_performance_controller_ = true;
+  bool background_ = false;
+  float retained_font_scale_ = 1.f;
+  int retained_width_mode_ = 1;
+  int retained_height_mode_ = 1;
+  lepus::Value retained_global_props_;
+  bool has_retained_global_props_ = false;
+  std::vector<std::string> retained_preload_urls_;
+  std::unordered_map<std::string, tasm::LynxTemplateBundle> retained_components_;
+#endif
   Settings settings_;
   base::LogContext log_context_;
   std::shared_ptr<shell::LynxEngineProxy> engine_proxy_;
