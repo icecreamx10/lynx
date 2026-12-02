@@ -44,6 +44,10 @@ class SemanticsNode : public AbstractNode,
   struct SemanticsData {
     SemanticsData() = default;
 
+#if defined(ENABLE_GTK_HOST)
+    GtkSemanticsMetadata gtk_metadata;
+    GtkSemanticsText gtk_text;
+#endif
     int32_t actions;
     int32_t flags;
     int32_t scroll_children;
@@ -57,7 +61,11 @@ class SemanticsNode : public AbstractNode,
     std::vector<std::string> accessibility_elements;
 
     bool operator==(const SemanticsData& other) {
-      return actions == other.actions && flags == other.flags &&
+      return
+#if defined(ENABLE_GTK_HOST)
+             gtk_metadata == other.gtk_metadata && gtk_text == other.gtk_text &&
+#endif
+             actions == other.actions && flags == other.flags &&
              scroll_children == other.scroll_children &&
              scroll_position == other.scroll_position &&
              scroll_extent_max == other.scroll_extent_max &&
@@ -79,6 +87,9 @@ class SemanticsNode : public AbstractNode,
   void AddToUpdate(SemanticsUpdateBuilder* builder);
 
   int Id() const { return id_; }
+#if defined(ENABLE_GTK_HOST)
+  uint64_t GtkIdentity() const { return gtk_identity_; }
+#endif
 
   SemanticsData& GetSemanticsData() { return data_; }
 
@@ -102,6 +113,10 @@ class SemanticsNode : public AbstractNode,
   std::u16string GetAccessibilityLabelWithChildren() const;
 
  private:
+#if defined(ENABLE_GTK_HOST)
+  static uint64_t NextGtkIdentity();
+  const uint64_t gtk_identity_ = NextGtkIdentity();
+#endif
   int32_t id_;
   // Contains the children in inverse hit test order (i.e. paint order).
   std::vector<fml::RefPtr<SemanticsNode>> children_;

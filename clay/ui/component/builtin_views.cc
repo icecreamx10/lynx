@@ -30,8 +30,10 @@
 #include "clay/ui/shadow/raw_text_shadow_node.h"
 #include "clay/ui/shadow/text_shadow_node.h"
 
-#if (defined(OS_MAC) || defined(OS_WIN))
+#if (defined(OS_MAC) || defined(OS_WIN) || defined(ENABLE_GTK_HOST))
 #include "clay/ui/component/cover_view.h"
+#endif
+#if (defined(OS_MAC) || defined(OS_WIN) || defined(ENABLE_GTK_HOST))
 #include "clay/ui/component/title_bar_view.h"
 #endif
 
@@ -69,8 +71,10 @@ REGISTER_CLAY_ELEMENT("x-input", InputView, EditableShadowNode);
 #endif  // OS_IOS
 #endif  // ENABLE_CLAY_LITE
 
-#if (defined(OS_MAC) || defined(OS_WIN))
+#if (defined(OS_MAC) || defined(OS_WIN) || defined(ENABLE_GTK_HOST))
 REGISTER_CLAY_ELEMENT("cover-view", CoverView, void);
+#endif
+#if (defined(OS_MAC) || defined(OS_WIN) || defined(ENABLE_GTK_HOST))
 REGISTER_CLAY_ELEMENT("title-bar-view", TitleBarView, void);
 #endif
 }  // namespace clay

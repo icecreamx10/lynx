@@ -274,7 +274,7 @@ void PageView::InitManagers() {
 #if defined(ENABLE_MOUSE_TRACKING)
   // init mouse region manager, mouse cursor manager
   MouseCursorManager::ActiveCursorCallback cursor_callback = nullptr;
-#if defined(OS_WIN) || defined(OS_MAC) || defined(ENABLE_HEADLESS)
+#if defined(OS_WIN) || defined(OS_MAC) || (defined(ENABLE_HEADLESS) || defined(ENABLE_GTK_HOST))
   cursor_callback = [weak_view =
                          weak_factory_.GetWeakPtr()](const Cursor& cursor) {
     PageView* page_view = static_cast<PageView*>(weak_view.get());
@@ -787,8 +787,8 @@ bool PageView::IsPageEnableAccessibilityElement() const {
 }
 
 void PageView::HandleA11yTapEvent(BaseView* view) {
-  FloatRect local_bounds = GetBounds();
-  FloatRect global_bounds = BoundsRelativeTo(nullptr);
+  FloatRect local_bounds(0, 0, view->Width(), view->Height());
+  FloatRect global_bounds = view->BoundsRelativeTo(nullptr);
   if (event_delegate_) {
     event_delegate_->OnTouchEvent(
         "tap", view->id(), local_bounds.Center().x(), local_bounds.Center().y(),
@@ -799,8 +799,8 @@ void PageView::HandleA11yTapEvent(BaseView* view) {
 }
 
 void PageView::HandleA11yLongPressEvent(BaseView* view) {
-  FloatRect local_bounds = GetBounds();
-  FloatRect global_bounds = BoundsRelativeTo(nullptr);
+  FloatRect local_bounds(0, 0, view->Width(), view->Height());
+  FloatRect global_bounds = view->BoundsRelativeTo(nullptr);
 
   if (event_delegate_) {
     event_delegate_->OnTouchEvent(
@@ -1112,6 +1112,7 @@ void PageView::ReportTopViewEvent(const PointerEvent& event,
   auto position = event.position;
   BaseView* top_view = nullptr;
   FloatPoint transformed_position;
+  int finished_view_id = -1;
   if (type == kClayEventTypeTouchMove || type == kClayEventTypeTouchEnd ||
       type == kClayEventTypeTouchCancel) {
     auto it = touch_view_map_.find(event.pointer_id);
@@ -1123,12 +1124,24 @@ void PageView::ReportTopViewEvent(const PointerEvent& event,
     if (it != touch_view_map_.end()) {
       top_view = this->render_delegate_->FindViewById(it->second);
       if (type == kClayEventTypeTouchEnd || type == kClayEventTypeTouchCancel) {
+        finished_view_id = it->second;
         FML_DCHECK(touch_view_map_.find(event.pointer_id) !=
                    touch_view_map_.end());
         touch_view_map_.erase(it);
       }
     }
     if (!top_view || !top_view->attach_to_tree()) {
+#if defined(ENABLE_GTK_HOST)
+      // The DOM target may have been removed after touchstart. Core still
+      // needs the terminal contact to retire its cache; it skips dispatch
+      // when the original target no longer exists.
+      if (event_delegate_ && event.device == PointerEvent::DeviceType::kTouch &&
+          finished_view_id >= 0) {
+        event_delegate_->OnTouchEventWithIdentifier(
+            EventTypeToString(type), finished_view_id, event.pointer_id, 0, 0,
+            position.x(), position.y());
+      }
+#endif
       return;
     }
     auto view_pos = top_view->AbsoluteLocationWithScroll();
@@ -1161,6 +1174,15 @@ void PageView::ReportTopViewEvent(const PointerEvent& event,
             event, transformed_position);
       }
       if (event_delegate_) {
+#if defined(ENABLE_GTK_HOST)
+        if (is_raw_events) {
+          event_delegate_->OnTouchEventWithIdentifier(
+              EventTypeToString(type), top_view->id(), event.pointer_id,
+              transformed_position.x(), transformed_position.y(), position.x(),
+              position.y());
+          break;
+        }
+#endif
         event_delegate_->OnTouchEvent(
             EventTypeToString(type), top_view->id(), transformed_position.x(),
             transformed_position.y(), position.x(), position.y());
@@ -1260,6 +1282,10 @@ void PageView::ReportKeyEvent(const KeyEvent& event) {
   if (event_delegate_ && (event.GetType() == KeyEventType::kUp ||
                           event.GetType() == KeyEventType::kDown ||
                           event.GetType() == KeyEventType::kRepeat)) {
+#if defined(ENABLE_GTK_HOST)
+    event_delegate_->OnGtkKeyState(static_cast<uint64_t>(event.GetPhysical()),
+                                  event.GetType() != KeyEventType::kUp);
+#endif
     int view_id;
     if (auto* node = focus_manager_.GetLeafFocusedNode()) {
       view_id = static_cast<BaseView*>(node)->id();
@@ -1777,6 +1803,9 @@ void PageView::ResetPageView(bool recycle) {
   transition_mgr_.reset();
 #ifdef ENABLE_ACCESSIBILITY
   semantics_owner_->Reset();
+#if defined(ENABLE_GTK_HOST)
+  if (render_delegate_) render_delegate_->ResetSemantics();
+#endif
 #endif
   render_object_ = std::make_unique<RenderPage>();
   render_object_->SetWidth(width_);
@@ -1834,7 +1863,7 @@ void PageView::AddGlobalExposureEvent(bool exposure,
 }
 
 void PageView::MoveWindow() {
-#if (defined(OS_MAC) || defined(OS_WIN))
+#if (defined(OS_MAC) || defined(OS_WIN) || defined(ENABLE_GTK_HOST))
   WindowMove();
 #endif
 }

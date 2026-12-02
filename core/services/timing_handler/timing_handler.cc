@@ -85,7 +85,7 @@ void TimingHandler::SetFrameworkTiming(TimestampKey& timing_key,
     return;
   }
   if (IsInitTiming(polyfillKey)) {
-    ProcessInitTiming(polyfillKey, us_timestamp);
+    ProcessInitTiming(polyfillKey, us_timestamp, pipeline_id);
   } else if (IsExtraTiming(polyfillKey)) {
     ProcessExtraTiming(polyfillKey, us_timestamp);
   } else if (!pipeline_id.empty()) {
@@ -129,7 +129,7 @@ void TimingHandler::SetTiming(TimestampKey& timing_key,
     return;
   }
   if (IsInitTiming(polyfillKey)) {
-    ProcessInitTiming(polyfillKey, us_timestamp);
+    ProcessInitTiming(polyfillKey, us_timestamp, pipeline_id);
   } else if (IsExtraTiming(polyfillKey)) {
     ProcessExtraTiming(polyfillKey, us_timestamp);
   } else if (!pipeline_id.empty()) {
@@ -215,7 +215,22 @@ bool TimingHandler::IsUpdateReady(const PipelineID& pipeline_id) const {
 
 // Internal methods for processing timing information.
 void TimingHandler::ProcessInitTiming(TimestampKey& timing_key,
-                                      TimestampUs us_timestamp) {
+                                      TimestampUs us_timestamp,
+                                      const PipelineID& pipeline_id) {
+#if defined(ENABLE_GTK_HOST)
+  const auto origin = pipeline_id_to_origin_map_.find(pipeline_id);
+  if ((timing_key == kLoadCoreStartPolyfill ||
+       timing_key == kLoadCoreEndPolyfill) &&
+      origin != pipeline_id_to_origin_map_.end() &&
+      (origin->second == kReloadBundleFromNative ||
+       origin->second == kReloadBundleFromBts)) {
+    // OnAppReload mocks these legacy setup fields for this reload only. Keep
+    // the actual runtime initialization times intact; the per-pipeline fields
+    // take precedence when the setup report merges the initialization map.
+    timing_info_.SetPipelineTiming(timing_key, us_timestamp, pipeline_id);
+    return;
+  }
+#endif
   timing_info_.SetInitTiming(timing_key, us_timestamp);
 }
 

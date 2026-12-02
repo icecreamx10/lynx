@@ -5,6 +5,7 @@
 #ifndef CLAY_UI_RENDER_DELEGATE_H_
 #define CLAY_UI_RENDER_DELEGATE_H_
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -56,8 +57,14 @@ class RenderDelegate {
   virtual void DumpInfoToDevtoolEnabled(bool enabled) {}
   virtual void SetClipboardData(const std::u16string& data) = 0;
   virtual std::u16string GetClipboardData() = 0;
+#if defined(ENABLE_GTK_HOST)
+  virtual void GetClipboardDataAsync(
+      std::function<void(std::u16string)> callback) {
+    callback(GetClipboardData());
+  }
+#endif
 
-#if defined(OS_WIN) || defined(OS_MAC) || defined(ENABLE_HEADLESS)
+#if defined(OS_WIN) || defined(OS_MAC) || (defined(ENABLE_HEADLESS) || defined(ENABLE_GTK_HOST))
   // Text input related functions Begin.
   virtual void SetTextInputClient(int client_id, const char* input_action,
                                   const char* input_type) = 0;
@@ -96,6 +103,9 @@ class RenderDelegate {
   virtual void UpdateRootSize(int32_t width, int32_t height) {}
 #ifdef ENABLE_ACCESSIBILITY
   virtual void UpdateSemantics(const SemanticsUpdateNodes& update_nodes) {}
+#if defined(ENABLE_GTK_HOST)
+  virtual void ResetSemantics() {}
+#endif
 #endif
 
   virtual void RegisterDrawableImage(

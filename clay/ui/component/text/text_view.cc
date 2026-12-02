@@ -298,7 +298,7 @@ void TextView::HandleCommandHotKey(LogicalKeyboardKey key_code) {
 }
 
 void TextView::HandleCtrlHotKey(LogicalKeyboardKey key_code) {
-#if defined(WIN32) || defined(ENABLE_HEADLESS)
+#if defined(WIN32) || (defined(ENABLE_HEADLESS) || defined(ENABLE_GTK_HOST))
   HandleWinCtrlAndMacCommandHotKey(key_code);
 #endif
 }
@@ -1188,7 +1188,70 @@ ScrollView* TextView::FindScrollView() {
 }
 
 #ifdef ENABLE_ACCESSIBILITY
+#if defined(ENABLE_GTK_HOST)
+GtkSemanticsText TextView::GetGtkSemanticsText() {
+  GtkSemanticsText result;
+  auto* render = GetRenderText();
+  auto* painter = render ? render->GetPainter() : nullptr;
+  if (!painter || !painter->CanPaint()) return result;
+  result.valid = true;
+  result.content = render->GetText();
+  const auto paragraph_offset = render->GetParagraphPaintOffset();
+  const auto offset = render->PaintOffset();
+  const auto selection = render->GetSelectionRange();
+  result.selection_base = selection[0];
+  result.selection_extent = selection[1];
+  for (const auto& line : painter->GetParagraph()->GetLineMetrics()) {
+    // TTText fills end_index and hard_break, but not end_including_newline.
+    // Use its real layout boundary and include the actual newline when present.
+    auto end = line.end_index;
+    if (line.hard_break && end < result.content.size() &&
+        result.content[end] == u'\n')
+      ++end;
+    if (line.start_index <= end && end <= result.content.size())
+      result.lines.push_back({line.start_index, end});
+  }
+  auto clusters = painter->GetParagraph()->GetShapingClusters();
+  if (clusters.empty()) {
+    for (size_t start = 0; start < result.content.size();) {
+      size_t end = start + 1;
+      if (result.content[start] >= 0xd800 && result.content[start] <= 0xdbff &&
+          end < result.content.size() && result.content[end] >= 0xdc00 && result.content[end] <= 0xdfff) ++end;
+      clusters.emplace_back(start, end);
+      start = end;
+    }
+  }
+  for (const auto& range : clusters) {
+    if (range.start >= range.end || range.end > result.content.size()) continue;
+    for (const auto& box : painter->GetRectsForRange(range.start, range.end))
+      result.glyphs.push_back({range.start, range.end,
+          static_cast<float>(box.rect.x() + offset.x() + paragraph_offset.first),
+          static_cast<float>(box.rect.y() + offset.y() + paragraph_offset.second),
+          box.rect.width(), box.rect.height()});
+  }
+  for (std::size_t start = 0; start < result.content.size();) {
+    std::size_t end = start + 1;
+    if (result.content[start] >= 0xd800 && result.content[start] <= 0xdbff &&
+        end < result.content.size() && result.content[end] >= 0xdc00 &&
+        result.content[end] <= 0xdfff)
+      ++end;
+    const auto word = painter->GetWordBoundary(start);
+    if (word.end() > word.start() && word.end() <= result.content.size()) {
+      GtkSemanticsText::Range range{static_cast<std::size_t>(word.start()),
+                                    static_cast<std::size_t>(word.end())};
+      if (result.words.empty() || !(result.words.back() == range))
+        result.words.push_back(range);
+    }
+    start = end;
+  }
+  return result;
+}
+#endif
 std::u16string TextView::GetAccessibilityLabel() const {
+#if defined(ENABLE_GTK_HOST)
+  // An explicit accessible name takes precedence over visible text.
+  if (accessibility_label_.has_value()) return *accessibility_label_;
+#endif
   FML_DCHECK(render_object());
   return static_cast<RenderText*>(render_object())->GetText();
 }

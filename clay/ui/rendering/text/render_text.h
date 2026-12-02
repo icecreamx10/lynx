@@ -13,6 +13,7 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
+#include <utility>
 
 #include "clay/gfx/geometry/float_point.h"
 #include "clay/gfx/geometry/float_rect.h"
@@ -51,6 +52,9 @@ class RenderText : public RenderBox {
   void Paint(PaintingContext& context, const FloatPoint& offset) override;
 
   TextPainter* GetPainter() { return painter_.get(); }
+#if defined(ENABLE_GTK_HOST)
+  std::pair<double, double> GetParagraphPaintOffset() const;
+#endif
 
   void SetSelection(const TextRange& range);
   void SetAllSelection();

@@ -6,6 +6,7 @@
 #define CORE_SERVICES_REPLAY_LYNX_MODULE_TESTBENCH_H_
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "base/include/fml/thread.h"
@@ -93,6 +94,17 @@ class ModuleTestBench : public LynxJSIModule {
 
   bool isSameMethod(const MethodMetadata& method, Runtime* rt,
                     const Value* args, size_t count, rapidjson::Value& value);
+  bool isSameBridgeCallMethod(const MethodMetadata& method, Runtime* rt,
+                              const Value* args, size_t count,
+                              rapidjson::Value& value);
+  std::string GetBridgeCallName(Runtime* rt, const Value* args, size_t count);
+  std::string GetBridgeCallDiscriminator(Runtime* rt, const Value* args,
+                                         size_t count);
+  std::string GetRecordedBridgeCallDiscriminator(rapidjson::Value& value);
+  std::string BuildBridgeReplayKey(const MethodMetadata& method, Runtime* rt,
+                                   const Value* args, size_t count);
+  void CollectTopLevelCallbackFunctions(Runtime* rt, const Value* args,
+                                        size_t count);
   bool isSameArgs(Runtime* rt, const Value* args, size_t count,
                   rapidjson::Value& value);
   bool sameKernel(Runtime* rt, const Value* args, rapidjson::Value& value);
@@ -119,7 +131,9 @@ class ModuleTestBench : public LynxJSIModule {
 
   void InvokeJsbCallback(Function callback_function, rapidjson::Value&& value,
                          int64_t delay = -1);
-
+  void InvokeJsbCallback(Function callback_function,
+                         std::shared_ptr<rapidjson::Document> value,
+                         int64_t delay = -1);
   fml::Thread testbench_thread_;
 
   std::function<void(rapidjson::Value&, rapidjson::Value&)> copy_json_value_;
@@ -127,6 +141,7 @@ class ModuleTestBench : public LynxJSIModule {
   SyncToPlatformHandler sync_to_platform_handler_;
   FetchDataHandler fetch_data_handler_;
   std::shared_ptr<GroupInterceptor> group_interceptor_;
+  std::unordered_map<std::string, size_t> replay_offsets_;
 };
 
 }  // namespace js

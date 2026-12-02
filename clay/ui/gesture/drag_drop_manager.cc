@@ -72,8 +72,18 @@ void DragDropManager::DragDrop(
         content_files) {
   point = page_view_->ConvertFrom<kPixelTypePhysical>(point);
   if (drag_type.compare(clay::kDragTextType) == 0) {
-    // Currently we do nothing when dragging text.
+#if defined(ENABLE_GTK_HOST)
+    clay::Value::Map map;
+    map["dropEffect"] = clay::Value("copy");
+    clay::Value::Array types;
+    types.emplace_back("text/plain");
+    map["types"] = clay::Value(std::move(types));
+    map["text"] = clay::Value(std::move(content_text));
+    Drop(point, std::move(map));
+#else
+    // Preserve the existing non-GTK desktop text-drop behavior.
     return;
+#endif
   } else if (drag_type.compare(clay::kDragFileType) == 0) {
     clay::Value::Map map;
     map["dropEffect"] = clay::Value("link");

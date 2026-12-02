@@ -17,6 +17,9 @@
 #include "core/runtime/common/bindings/event/context_proxy.h"
 
 namespace lynx {
+namespace event {
+struct TouchEventState;
+}
 namespace worklet {
 class LepusApiHandler;
 class LepusComponent;
@@ -36,25 +39,25 @@ class TemplateAssembler;
 // HandleEventInternal function, the event-related operations will be stored in
 // a stc::vector<EventOperation>.
 struct EventOperation {
-  EventOperation(EventHandler *handler, Element *target,
-                 Element *current_target, bool global_event)
+  EventOperation(EventHandler* handler, Element* target,
+                 Element* current_target, bool global_event)
       : handler_(handler),
         target_(target),
         current_target_(current_target),
         global_event_(global_event) {}
-  EventHandler *handler_;
-  Element *target_;
-  Element *current_target_;
+  EventHandler* handler_;
+  Element* target_;
+  Element* current_target_;
   bool global_event_;
 
-  bool IsSameTargetAndEventPhase(const EventOperation &that) const {
+  bool IsSameTargetAndEventPhase(const EventOperation& that) const {
     return this->current_target_ == that.current_target_ &&
            this->handler_->GetEventPhase() == that.handler_->GetEventPhase();
   }
 };
 
 struct EventInfo {
-  explicit EventInfo(const lepus_value &params, int64_t timestamp = 0)
+  explicit EventInfo(const lepus_value& params, int64_t timestamp = 0)
       : params(params), is_multi_finger(true), timestamp(timestamp) {}
   EventInfo(int tag, float x, float y, float client_x, float client_y,
             float page_x, float page_y, int64_t timestamp = 0)
@@ -66,10 +69,10 @@ struct EventInfo {
         page_x(page_x),
         page_y(page_y),
         timestamp(timestamp) {}
-  EventInfo(const EventInfo &info) = delete;
-  EventInfo &operator=(const EventInfo &info) = delete;
-  EventInfo(EventInfo &&info) noexcept = default;
-  EventInfo &operator=(EventInfo &&info) noexcept = default;
+  EventInfo(const EventInfo& info) = delete;
+  EventInfo& operator=(const EventInfo& info) = delete;
+  EventInfo(EventInfo&& info) noexcept = default;
+  EventInfo& operator=(EventInfo&& info) noexcept = default;
 
   lepus_value params;
   bool is_multi_finger{false};
@@ -99,71 +102,74 @@ enum class EventResult : int {
 
 enum class RunWorkletType { kNone, kEvents, kGesture };
 
-using ResponseChainVector = base::InlineVector<Element *, 16>;
+using ResponseChainVector = base::InlineVector<Element*, 16>;
 using EventOpsVector = base::InlineVector<EventOperation, 2>;
 
-typedef EventHandler *(*FindEventHandler)(const EventMap &map,
-                                          const base::String &event_name);
+typedef EventHandler* (*FindEventHandler)(const EventMap& map,
+                                          const base::String& event_name);
 
-typedef base::InlineVector<EventHandler *, 4> (*GetEventHandlers)(
-    Element *cur_target, const base::String &event_name,
+typedef base::InlineVector<EventHandler*, 4> (*GetEventHandlers)(
+    Element* cur_target, const base::String& event_name,
     bool global_bind_event);
 
 typedef EventOpsVector (*PushGlobalBindOperation)(
-    const base::String &event_name, Element *cur_target, Element *target);
+    const base::String& event_name, Element* cur_target, Element* target);
 
 typedef EventOpsVector (*GetGlobalBindOperations)(
-    const base::String &event_name, Element *cur_target, Element *target,
-    const base::LinearFlatSet<std::string> &global_bind_targets);
+    const base::String& event_name, Element* cur_target, Element* target,
+    const base::LinearFlatSet<std::string>& global_bind_targets);
 
 class TouchEventHandler {
  public:
-  TouchEventHandler(NodeManager *node_manager,
-                    runtime::ContextProxy::Delegate &context_proxy_delegate,
+  TouchEventHandler(NodeManager* node_manager,
+                    runtime::ContextProxy::Delegate& context_proxy_delegate,
                     bool support_component_js, bool use_lepus_ng,
-                    const std::string &version);
+                    const std::string& version);
+
+  // An accepted replacement template starts a new input lifetime.
+  void ResetInputStateForTemplate();
 
   // TODO(songshourui.null) : unify the following three functions.
-  void HandleTouchEvent(TemplateAssembler *tasm, const std::string &page_name,
-                        const std::string &name, const EventInfo &info);
+  void HandleTouchEvent(TemplateAssembler* tasm, const std::string& page_name,
+                        const std::string& name, const EventInfo& info);
 
-  void HandleBubbleEvent(TemplateAssembler *tasm, const std::string &page_name,
-                         const std::string &event_name, int tag,
+  void HandleBubbleEvent(TemplateAssembler* tasm, const std::string& page_name,
+                         const std::string& event_name, int tag,
                          lepus::DictionaryPtr params);
 
-  void HandleTriggerComponentEvent(TemplateAssembler *tasm,
-                                   const std::string &event_name,
-                                   const lepus::Value &data);
+  void HandleTriggerComponentEvent(TemplateAssembler* tasm,
+                                   const std::string& event_name,
+                                   const lepus::Value& data);
   // in lepus event, this is used to call js function
-  void CallJSFunctionInLepusEvent(const std::string &component_id,
-                                  const std::string &name,
-                                  const lepus::Value &params);
+  void CallJSFunctionInLepusEvent(const std::string& component_id,
+                                  const std::string& name,
+                                  const lepus::Value& params);
   // in lepus event, this is used to callback js function return value
   void HandleJSCallbackLepusEvent(const int64_t callback_id,
-                                  TemplateAssembler *tasm,
-                                  const lepus::Value &data);
+                                  TemplateAssembler* tasm,
+                                  const lepus::Value& data);
 
-  void HandleCustomEvent(TemplateAssembler *tasm, const std::string &name,
-                         int tag, const lepus::Value &params,
-                         const std::string &pname);
+  void HandleCustomEvent(TemplateAssembler* tasm, const std::string& name,
+                         int tag, const lepus::Value& params,
+                         const std::string& pname);
   void HandlePseudoStatusChanged(int32_t id, PseudoState pre_status,
                                  PseudoState current_status);
   static lepus::Value GetTargetInfo(int32_t impl_id,
-                                    const AttributeHolder *holder,
-                                    const Element *element = nullptr,
+                                    const AttributeHolder* holder,
+                                    const Element* element = nullptr,
                                     bool is_js_event = true);
 
-  void HandleGestureEvent(TemplateAssembler *tasm, const base::String &name,
-                          int tag, int gesture_id, const lepus::Value &params);
+  void HandleGestureEvent(TemplateAssembler* tasm, const base::String& name,
+                          int tag, int gesture_id, const lepus::Value& params);
 
-  void StartEventGenerate(TemplateAssembler *tasm, const std::string &page_name,
-                          const lepus::Value &event_params);
+  void StartEventGenerate(TemplateAssembler* tasm, const std::string& page_name,
+                          const lepus::Value& event_params);
 
-  void StartEventCapture(TemplateAssembler *tasm, int64_t event_id);
+  void StartEventCapture(TemplateAssembler* tasm, int64_t event_id);
 
-  void StartEventBubble(TemplateAssembler *tasm, int64_t event_id);
+  void StartEventBubble(TemplateAssembler* tasm, int64_t event_id);
 
-  void StartEventFire(TemplateAssembler *tasm, bool is_stop, int64_t event_id,
+  void StartEventFire(TemplateAssembler* tasm, bool is_stop, int64_t event_id,
                       bool is_propagation = true);
 
  private:
@@ -172,7 +178,7 @@ class TouchEventHandler {
     std::string event_name;
     std::string page_name;
     EventOption option;
-    std::function<lepus::Value(Element *, Element *, bool is_js_event)>
+    std::function<lepus::Value(Element*, Element*, bool is_js_event)>
         get_event_params;
     int32_t target_sign;
     int64_t event_timestamp;
@@ -181,109 +187,110 @@ class TouchEventHandler {
     std::unordered_map<int64_t, EventOpsVector> event_ops_map;
   };
 
-  ResponseChainVector GenerateResponseChain(PageProxy *proxy, int tag,
-                                            const EventOption &option);
-  ResponseChainVector GenerateResponseChain(PageProxy *proxy,
-                                            Element *component_element,
-                                            const EventOption &option);
+  ResponseChainVector GenerateResponseChain(PageProxy* proxy, int tag,
+                                            const EventOption& option);
+  ResponseChainVector GenerateResponseChain(PageProxy* proxy,
+                                            Element* component_element,
+                                            const EventOption& option);
 
-  void HandleGlobalBindAndTriggerEvent(TemplateAssembler *tasm,
+  void HandleGlobalBindAndTriggerEvent(TemplateAssembler* tasm,
                                        int64_t event_id);
 
-  void FireTouchEvent(const std::string &page_name, const EventHandler *handler,
-                      const Element *target, const Element *current_target,
-                      const EventInfo &info);
+  void FireTouchEvent(const std::string& page_name, const EventHandler* handler,
+                      const Element* target, const Element* current_target,
+                      const EventInfo& info);
 
   void ApplyEventTargetParams(lepus::DictionaryPtr params,
-                              const Element *target,
-                              const Element *currentTarget,
+                              const Element* target,
+                              const Element* currentTarget,
                               bool is_js_event) const;
-  void FireEvent(const EventType &type, const std::string &page_name,
-                 const EventHandler *handler, const Element *target,
-                 const Element *current_target,
-                 const lepus::Value &params) const;
+  void FireEvent(const EventType& type, const std::string& page_name,
+                 const EventHandler* handler, const Element* target,
+                 const Element* current_target,
+                 const lepus::Value& params) const;
 
-  void FireEventForAir(TemplateAssembler *tasm, const EventType &type,
-                       const std::string &page_name,
-                       const EventHandler *handler, const Element *target,
-                       const Element *current_target,
-                       const lepus::Value &params) const;
+  void FireEventForAir(TemplateAssembler* tasm, const EventType& type,
+                       const std::string& page_name,
+                       const EventHandler* handler, const Element* target,
+                       const Element* current_target,
+                       const lepus::Value& params) const;
 
-  void FireTriggerComponentEvent(PageProxy *proxy, const EventHandler *handler,
-                                 Element *target, Element *current_target,
-                                 const lepus::Value &data);
+  void FireTriggerComponentEvent(PageProxy* proxy, const EventHandler* handler,
+                                 Element* target, Element* current_target,
+                                 const lepus::Value& data);
 
-  lepus::Value GetCustomEventParam(const std::string &name,
-                                   const std::string &pname,
-                                   const EventOption &option, Element *target,
-                                   Element *current_target,
-                                   const lepus::Value &data,
+  lepus::Value GetCustomEventParam(const std::string& name,
+                                   const std::string& pname,
+                                   const EventOption& option, Element* target,
+                                   Element* current_target,
+                                   const lepus::Value& data,
                                    bool is_js_event) const;
 
-  lepus::Value GetTouchEventParam(const base::String &handler,
-                                  const Element *target,
-                                  const Element *current_target,
-                                  const EventInfo &info,
+  lepus::Value GetTouchEventParam(const base::String& handler,
+                                  const Element* target,
+                                  const Element* current_target,
+                                  const EventInfo& info,
                                   bool is_js_event) const;
 
-  lepus::Value GetTouchEventParam(const base::String &handler,
-                                  const Element *target,
-                                  const Element *currentTarget, float x,
+  lepus::Value GetTouchEventParam(const base::String& handler,
+                                  const Element* target,
+                                  const Element* currentTarget, float x,
                                   float y, float client_x, float client_y,
                                   float page_x, float page_y, bool is_js_event,
                                   int64_t timestamp = 0) const;
 
-  lepus_value GetTouchEventParam(const base::String &handler,
-                                 const Element *target,
-                                 const Element *current_target,
-                                 const lepus_value &params, bool is_js_event,
+  lepus_value GetTouchEventParam(const base::String& handler,
+                                 const Element* target,
+                                 const Element* current_target,
+                                 const lepus_value& params, bool is_js_event,
                                  int64_t timestamp = 0) const;
 
-  bool HandleEventInternal(const ResponseChainVector &response_chain,
-                           const std::string &event_name,
-                           const EventOption &option,
-                           EventOpsVector &operation);
+  bool HandleEventInternal(const ResponseChainVector& response_chain,
+                           const std::string& event_name,
+                           const EventOption& option,
+                           EventOpsVector& operation);
 
-  std::string GetEventType(const EventType &type) const;
+  std::string GetEventType(const EventType& type) const;
 
-  void SendPageEvent(const EventType &type, const std::string &page_name,
-                     const std::string &event_name, const std::string &handler,
-                     const lepus::Value &info, uint64_t trace_flow_id) const;
-  void PublishComponentEvent(const EventType &type,
-                             const std::string &component_id,
-                             const std::string &event_name,
-                             const std::string &handler,
-                             const lepus::Value &info,
+  void SendPageEvent(const EventType& type, const std::string& page_name,
+                     const std::string& event_name, const std::string& handler,
+                     const lepus::Value& info, uint64_t trace_flow_id) const;
+  void PublishComponentEvent(const EventType& type,
+                             const std::string& component_id,
+                             const std::string& event_name,
+                             const std::string& handler,
+                             const lepus::Value& info,
                              uint64_t trace_flow_id) const;
-  void SendGlobalEvent(TemplateAssembler *tasm, const EventType &type,
-                       const std::string &name, const lepus::Value &info) const;
+  void SendGlobalEvent(TemplateAssembler* tasm, const EventType& type,
+                       const std::string& name, const lepus::Value& info) const;
   void TriggerLepusBridgesAsync(
-      const EventType &type, TemplateAssembler *tasm,
-      const std::string &event_name,
-      const std::vector<PiperEventContent> &piper_event_vec) const;
+      const EventType& type, TemplateAssembler* tasm,
+      const std::string& event_name,
+      const std::vector<PiperEventContent>& piper_event_vec) const;
 
   EventResult FireElementWorklet(
-      EventContext &context, const std::string &component_id,
-      const std::string &entry_name, tasm::TemplateAssembler *tasm,
-      EventHandler *handler, const lepus::Value &value, int element_id) const;
+      EventContext& context, const std::string& component_id,
+      const std::string& entry_name, tasm::TemplateAssembler* tasm,
+      EventHandler* handler, const lepus::Value& value, int element_id) const;
 
-  void HandleEventOperations(TemplateAssembler *tasm, EventContext &context,
-                             const EventOpsVector &ops);
+  void HandleEventOperations(TemplateAssembler* tasm, EventContext& context,
+                             const EventOpsVector& ops);
   // This method is used to call the front-end framework layer entry function in
   // Fiber scenarios.
   std::optional<lepus::Value> TriggerFiberElementWorklet(
-      tasm::TemplateAssembler *tasm, const lepus::Value &worklet_info,
-      const lepus::Value &event_param, int element_id, tasm::EventType type,
-      runtime::MTSRuntime *context) const;
+      tasm::TemplateAssembler* tasm, const lepus::Value& worklet_info,
+      const lepus::Value& event_param, int element_id, tasm::EventType type,
+      runtime::MTSRuntime* context) const;
 
   // Register method to the gesture manager using utility function
-  void EnsureGestureManager(runtime::MTSRuntime *context);
+  void EnsureGestureManager(runtime::MTSRuntime* context);
 
-  NodeManager *node_manager_;
+  NodeManager* node_manager_;
 
-  runtime::ContextProxy::Delegate &context_proxy_delegate_;
+  runtime::ContextProxy::Delegate& context_proxy_delegate_;
   bool support_component_js_;
   bool long_press_consumed_{false};
+  std::shared_ptr<event::TouchEventState> touch_state_;
 
   bool use_lepus_ng_{false};
   std::string version_;
@@ -296,10 +303,10 @@ class TouchEventHandler {
 
   std::unordered_map<int64_t, EventContext> event_queue_;
 
-  static lepus::Value StopPropagation(runtime::MTSRuntime *ctx,
-                                      lepus::Value *argv, int argc,
-                                      lepus::Value &eventObj,
-                                      EventResult &magic);
+  static lepus::Value StopPropagation(runtime::MTSRuntime* ctx,
+                                      lepus::Value* argv, int argc,
+                                      lepus::Value& eventObj,
+                                      EventResult& magic);
   static FindEventHandler find_event_f_;
   static GetEventHandlers get_handlers_f_;
   static PushGlobalBindOperation push_global_bind_operation_f_;
@@ -308,7 +315,7 @@ class TouchEventHandler {
 #if ENABLE_LEPUSNG_WORKLET
  public:
   // TODO(wangyang.ryan): Decoupe task_handler with touch
-  const std::shared_ptr<worklet::LepusApiHandler> &GetTaskHandler() const {
+  const std::shared_ptr<worklet::LepusApiHandler>& GetTaskHandler() const {
     return task_handler_;
   }
 

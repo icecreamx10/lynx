@@ -349,6 +349,58 @@ TEST_F_UI(BaseViewTest, HitTest) {
   root->Destroy();
 }
 
+TEST_F_UI(BaseViewTest, HitTestContinuesBehindEventThroughSibling) {
+  auto root = std::make_unique<View>(0, page_.get());
+  auto* background = new View(1, page_.get());
+  auto* event_through_overlay = new View(2, page_.get());
+  root->AddChild(background);
+  root->AddChild(event_through_overlay);
+
+  for (auto* view : {root.get(), background, event_through_overlay}) {
+    view->SetWidth(100.f);
+    view->SetHeight(100.f);
+    view->OnLayoutUpdated();
+  }
+  event_through_overlay->SetEventThrough(true);
+
+  HitTestResult result;
+  ASSERT_TRUE(root->HitTest(CreateDownPointer(50.f, 50.f), result));
+  ASSERT_FALSE(result.empty());
+  EXPECT_EQ(static_cast<BaseView*>(result.front().get())->id(),
+            background->id());
+
+  root->DestroyAllChildren();
+  root->Destroy();
+}
+
+TEST_F_UI(BaseViewTest, HitTestStopsAtExplicitNonEventThroughDescendant) {
+  auto root = std::make_unique<View>(0, page_.get());
+  auto* background = new View(1, page_.get());
+  auto* event_through_overlay = new View(2, page_.get());
+  auto* interactive_content = new View(3, page_.get());
+  root->AddChild(background);
+  root->AddChild(event_through_overlay);
+  event_through_overlay->AddChild(interactive_content);
+
+  for (auto* view :
+       {root.get(), background, event_through_overlay, interactive_content}) {
+    view->SetWidth(100.f);
+    view->SetHeight(100.f);
+    view->OnLayoutUpdated();
+  }
+  event_through_overlay->SetEventThrough(true);
+  interactive_content->SetEventThrough(false);
+
+  HitTestResult result;
+  ASSERT_TRUE(root->HitTest(CreateDownPointer(50.f, 50.f), result));
+  ASSERT_FALSE(result.empty());
+  EXPECT_EQ(static_cast<BaseView*>(result.front().get())->id(),
+            interactive_content->id());
+
+  root->DestroyAllChildren();
+  root->Destroy();
+}
+
 class BaseViewWithChildrenTest : public UITest {
  protected:
   void UISetUp() override {

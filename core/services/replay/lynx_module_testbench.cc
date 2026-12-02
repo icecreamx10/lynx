@@ -4,6 +4,7 @@
 
 #include "core/services/replay/lynx_module_testbench.h"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <utility>
@@ -190,11 +191,20 @@ bool ModuleTestBench::IsStrictMode() {
 void ModuleTestBench::InvokeJsbCallback(Function callback_function,
                                         rapidjson::Value &&value,
                                         int64_t delay) {
+  auto owned_value = std::make_shared<rapidjson::Document>();
+  owned_value->CopyFrom(value, owned_value->GetAllocator());
+  InvokeJsbCallback(std::move(callback_function), std::move(owned_value),
+                    delay);
+}
+
+void ModuleTestBench::InvokeJsbCallback(
+    Function callback_function, std::shared_ptr<rapidjson::Document> value,
+    int64_t delay) {
   int64_t callback_id =
       delegate_->RegisterJSCallbackFunction(std::move(callback_function));
   std::shared_ptr<ModuleDelegate> delegate(delegate_);
   auto wrapper = std::make_shared<ModuleCallbackTestBench>(callback_id);
-  wrapper->argument = value;
+  wrapper->argument.CopyFrom(*value, wrapper->argument.GetAllocator());
   if (delay < 0) {
     testbench_thread_.GetTaskRunner()->PostTask(
         [deg = delegate, wap = wrapper]() { deg->CallJSCallback(wap); });
@@ -448,6 +458,115 @@ bool ModuleTestBench::isSameMethod(const MethodMetadata &method, Runtime *rt,
   return true;
 }
 
+bool ModuleTestBench::isSameBridgeCallMethod(const MethodMetadata &method,
+                                             Runtime *rt, const Value *args,
+                                             size_t count,
+                                             rapidjson::Value &value) {
+  if (name_ != "bridge" || method.name != "call" || count == 0 ||
+      !args[0].isString() || !value.HasMember("Method Name") ||
+      !value["Method Name"].IsString() ||
+      value["Method Name"].GetString() != method.name ||
+      !value.HasMember("Params") || !value["Params"].IsObject()) {
+    return false;
+  }
+
+  const auto &params = value["Params"];
+  if (!params.HasMember("args") || !params["args"].IsArray() ||
+      params["args"].Empty() || !params["args"][0].IsString() ||
+      args[0].getString(*rt).utf8(*rt) != params["args"][0].GetString()) {
+    return false;
+  }
+
+  const std::string recorded_discriminator =
+      GetRecordedBridgeCallDiscriminator(value);
+  return recorded_discriminator.empty() ||
+         GetBridgeCallDiscriminator(rt, args, count) == recorded_discriminator;
+}
+
+std::string ModuleTestBench::GetBridgeCallName(Runtime *rt, const Value *args,
+                                               size_t count) {
+  if (count == 0 || !args || !args[0].isString()) {
+    return "";
+  }
+  return args[0].getString(*rt).utf8(*rt);
+}
+
+std::string ModuleTestBench::GetBridgeCallDiscriminator(Runtime *rt,
+                                                        const Value *args,
+                                                        size_t count) {
+  if (count < 2 || !args || !args[1].isObject()) {
+    return "";
+  }
+  auto params = args[1].getObject(*rt);
+  auto data_value = params.getProperty(*rt, "data");
+  if (!data_value || !data_value->isObject()) {
+    return "";
+  }
+  auto data = data_value->getObject(*rt);
+  static constexpr const char *kDiscriminatorKeys[] = {"url", "key",
+                                                       "eventName", "name"};
+  for (const char *key : kDiscriminatorKeys) {
+    auto value = data.getProperty(*rt, key);
+    if (value && value->isString()) {
+      return value->getString(*rt).utf8(*rt);
+    }
+  }
+  return "";
+}
+
+std::string ModuleTestBench::GetRecordedBridgeCallDiscriminator(
+    rapidjson::Value &value) {
+  if (!value.HasMember("Params") || !value["Params"].IsObject()) {
+    return "";
+  }
+  const auto &params = value["Params"];
+  if (!params.HasMember("args") || !params["args"].IsArray() ||
+      params["args"].Size() < 2 || !params["args"][1].IsObject()) {
+    return "";
+  }
+  const auto &bridge_params = params["args"][1];
+  if (!bridge_params.HasMember("data") ||
+      !bridge_params["data"].IsObject()) {
+    return "";
+  }
+  const auto &data = bridge_params["data"];
+  static constexpr const char *kDiscriminatorKeys[] = {"url", "key",
+                                                       "eventName", "name"};
+  for (const char *key : kDiscriminatorKeys) {
+    if (data.HasMember(key) && data[key].IsString()) {
+      return data[key].GetString();
+    }
+  }
+  return "";
+}
+
+std::string ModuleTestBench::BuildBridgeReplayKey(
+    const MethodMetadata &method, Runtime *rt, const Value *args,
+    size_t count) {
+  const std::string call_name = GetBridgeCallName(rt, args, count);
+  if (call_name.empty()) {
+    return "";
+  }
+  std::string key = method.name + "\n" + call_name;
+  const std::string discriminator =
+      GetBridgeCallDiscriminator(rt, args, count);
+  if (!discriminator.empty()) {
+    key += "\n" + discriminator;
+  }
+  return key;
+}
+
+void ModuleTestBench::CollectTopLevelCallbackFunctions(Runtime *rt,
+                                                       const Value *args,
+                                                       size_t count) {
+  for (size_t index = 0; index < count; ++index) {
+    const auto &arg = args[index];
+    if (arg.isObject() && arg.getObject(*rt).isFunction(*rt)) {
+      callbackFunctions.push_back(arg.getObject(*rt).getFunction(*rt));
+    }
+  }
+}
+
 Value ModuleTestBench::getAttributeValue(Runtime *rt, std::string propName) {
   return Value();
 }
@@ -477,9 +596,32 @@ void ModuleTestBench::syncToPlatform(const rapidjson::Value &moduleData,
 Value ModuleTestBench::invokeMethodKernel(const MethodMetadata &method,
                                           Runtime *rt, const Value *args,
                                           size_t count) {
+  callbackFunctions.clear();
   if (this->moduleData.IsArray()) {
-    for (unsigned int index = 0; index < moduleData.Size(); index++) {
-      if (isSameMethod(method, rt, args, count, moduleData[index])) {
+    std::string replay_key;
+    std::string name_only_key;
+    unsigned int start_index = 0;
+    if (name_ == "bridge" && method.name == "call") {
+      replay_key = BuildBridgeReplayKey(method, rt, args, count);
+      name_only_key = method.name + "\n" + GetBridgeCallName(rt, args, count);
+      start_index = static_cast<unsigned int>(std::max(
+          replay_offsets_[replay_key], replay_offsets_[name_only_key]));
+    }
+    for (unsigned int index = start_index; index < moduleData.Size(); index++) {
+      callbackFunctions.clear();
+      bool matched = isSameMethod(method, rt, args, count, moduleData[index]);
+      if (!matched) {
+        callbackFunctions.clear();
+        matched =
+            isSameBridgeCallMethod(method, rt, args, count, moduleData[index]);
+      }
+      if (matched) {
+        if (!replay_key.empty()) {
+          replay_offsets_[replay_key] = index + 1;
+          if (GetRecordedBridgeCallDiscriminator(moduleData[index]).empty()) {
+            replay_offsets_[name_only_key] = index + 1;
+          }
+        }
         this->syncToPlatform(moduleData[index], method, rt, args, count);
         rapidjson::Value &callbackValue = moduleData[index]["Callback"];
         /*
@@ -492,6 +634,10 @@ Value ModuleTestBench::invokeMethodKernel(const MethodMetadata &method,
          *  functions that callbackFunctions may contain being greater than the
          *  actual number of callbacks.
          */
+        if (name_ == "bridge" && method.name == "call" &&
+            callbackFunctions.size() < callbackValue.Size()) {
+          CollectTopLevelCallbackFunctions(rt, args, count);
+        }
         if ((callbackValue.Size()) != 0 &&
             (callbackFunctions.size() >= callbackValue.Size())) {
           unsigned long start_index =

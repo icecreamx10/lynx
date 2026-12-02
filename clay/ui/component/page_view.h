@@ -6,6 +6,7 @@
 #define CLAY_UI_COMPONENT_PAGE_VIEW_H_
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -317,8 +318,13 @@ class PageView : public BaseView,
   std::u16string GetClipboardData() const {
     return render_delegate_->GetClipboardData();
   }
+#if defined(ENABLE_GTK_HOST)
+  void GetClipboardDataAsync(std::function<void(std::u16string)> callback) {
+    render_delegate_->GetClipboardDataAsync(std::move(callback));
+  }
+#endif
 
-#if defined(OS_WIN) || defined(OS_MAC) || defined(ENABLE_HEADLESS)
+#if defined(OS_WIN) || defined(OS_MAC) || (defined(ENABLE_HEADLESS) || defined(ENABLE_GTK_HOST))
   // Text input related functions Begin.
   void SetTextInputClient(int client_id, const char* input_action,
                           const char* input_type) {

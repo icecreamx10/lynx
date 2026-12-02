@@ -106,6 +106,11 @@ class FocusNode {
   int GetFocusIndex(Axis axis) const;
   // If index < 0, nodes cannot be focused while traversal focus, for example,
   // by arrow keys.
+#if defined(ENABLE_GTK_HOST)
+  // Shared by directional candidates and explicit next-focus targets; explicit
+  // targets may bypass the axis index but must remain eligible for traversal.
+  virtual bool CanAcceptGtkFocusTraversal() const;
+#endif
   bool CanAcceptFocusOnAxis(Axis axis) const;
 
   // Although node is focusable, there still has some cases that should skip

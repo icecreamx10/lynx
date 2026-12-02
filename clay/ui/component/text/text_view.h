@@ -112,6 +112,9 @@ class TextView : public WithTypeInfo<TextView, BaseTextView>,
 
 #ifdef ENABLE_ACCESSIBILITY
   std::u16string GetAccessibilityLabel() const override;
+#if defined(ENABLE_GTK_HOST)
+  GtkSemanticsText GetGtkSemanticsText() override;
+#endif
 #endif
 
   RenderText* GetRenderText();

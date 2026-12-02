@@ -29,10 +29,13 @@ Value LynxJSIModuleBindingTestBench::get(Runtime *rt, const PropNameID &prop) {
   std::string moduleName = prop.utf8(*rt);
   std::shared_ptr<LynxModule> module = nullptr;
   if (lynxModuleSet.find(moduleName) != lynxModuleSet.end()) {
-    return moduleBindingPtrLynx_->get(rt, prop);
-  } else {
-    module = moduleProvider_(moduleName);
+    Value native_module = moduleBindingPtrLynx_->get(rt, prop);
+    if (!native_module.isNull()) {
+      return native_module;
+    }
   }
+
+  module = moduleProvider_(moduleName);
 
   if (module == nullptr) {
     return Value::null();

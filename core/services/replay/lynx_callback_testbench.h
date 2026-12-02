@@ -15,7 +15,7 @@ class ModuleCallbackTestBench : public ModuleCallback {
  public:
   ModuleCallbackTestBench(int64_t callback_id);
   ~ModuleCallbackTestBench() override = default;
-  rapidjson::Value argument;
+  rapidjson::Document argument;
   void Invoke(Runtime *runtime, ModuleCallbackFunctionHolder *holder) override;
 };
 }  // namespace js

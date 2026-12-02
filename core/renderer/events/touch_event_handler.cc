@@ -1,8 +1,6 @@
 // Copyright 2019 The Lynx Authors. All rights reserved.
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
-#include "core/renderer/events/touch_event_handler.h"
-
 #include <utility>
 
 #include "base/include/string/string_number_convert.h"
@@ -16,6 +14,7 @@
 #include "core/renderer/dom/vdom/radon/radon_component.h"
 #include "core/renderer/dom/vdom/radon/radon_node.h"
 #include "core/renderer/dom/vdom/radon/radon_page.h"
+#include "core/renderer/events/touch_event_handler.h"
 #include "core/renderer/page_proxy.h"
 #include "core/renderer/pipeline/pipeline_scope.h"
 #include "core/renderer/tasm/config.h"
@@ -46,9 +45,35 @@ namespace tasm {
 #define EVENT_TAP "tap"
 #define EVENT_LONG_PRESS "longpress"
 
-constexpr const static char *kDetail = "detail";
+constexpr const static char* kDetail = "detail";
 
-static void AddTimestampProperty(lepus::Dictionary *params,
+// Retire native contacts even if their target has disappeared or no touchend
+// listener exists. Defer until all callbacks have observed the event so legacy
+// touchend compatibility snapshots are not changed by a silent target.
+static bool RetireContacts(const lepus::Value& params,
+                           lepus::Value& current_touches) {
+  std::set<int64_t> finished;
+  for (const auto& entry : *params.Table()) {
+    if (!entry.second.IsArray()) continue;
+    auto points = entry.second.Array();
+    for (size_t index = 0; index < points->size(); ++index) {
+      const auto& point = points->get(index);
+      if (point.IsArray() && point.Array()->size())
+        finished.insert(static_cast<int64_t>(point.Array()->get(0).Number()));
+    }
+  }
+  if (finished.empty()) return false;
+  auto touches = current_touches.Array();
+  for (size_t i = touches->size(); i > 0; --i) {
+    int64_t identifier = static_cast<int64_t>(
+        touches->get(i - 1).Table()->GetValue("identifier").Number());
+    if (finished.count(identifier))
+      touches->Erase(static_cast<uint32_t>(i - 1));
+  }
+  return true;
+}
+
+static void AddTimestampProperty(lepus::Dictionary* params,
                                  int64_t timestamp = 0) {
   if (params) {
     BASE_STATIC_STRING_DECL(kTimestamp, "timestamp");
@@ -62,9 +87,9 @@ static void AddTimestampProperty(lepus::Dictionary *params,
 }
 
 TouchEventHandler::TouchEventHandler(
-    NodeManager *node_manager,
-    runtime::ContextProxy::Delegate &context_proxy_delegate,
-    bool support_component_js, bool use_lepus_ng, const std::string &version)
+    NodeManager* node_manager,
+    runtime::ContextProxy::Delegate& context_proxy_delegate,
+    bool support_component_js, bool use_lepus_ng, const std::string& version)
     : node_manager_(node_manager),
       context_proxy_delegate_(context_proxy_delegate),
       support_component_js_(support_component_js),
@@ -85,13 +110,13 @@ TouchEventHandler::TouchEventHandler(
   }
 }
 
-void TouchEventHandler::HandleEventOperations(TemplateAssembler *tasm,
-                                              EventContext &context,
-                                              const EventOpsVector &ops) {
+void TouchEventHandler::HandleEventOperations(TemplateAssembler* tasm,
+                                              EventContext& context,
+                                              const EventOpsVector& ops) {
   bool stop_immediate_propagation = false;
-  const EventOperation *stop_propagation_op = nullptr;
+  const EventOperation* stop_propagation_op = nullptr;
   for (size_t i = 0; i < ops.size(); ++i) {
-    const auto &op = ops[i];
+    const auto& op = ops[i];
     bool is_js_event = true;
     // js global event handler is nullptr
     if (op.handler_) {
@@ -100,7 +125,7 @@ void TouchEventHandler::HandleEventOperations(TemplateAssembler *tasm,
     if (context.event_name == EVENT_TOUCH_END && i == ops.size() - 1) {
       need_erase_touches_ = true;
     }
-    const lepus_value &params =
+    const lepus_value& params =
         context.get_event_params(op.target_, op.current_target_, is_js_event);
     if (op.global_event_) {
       SendGlobalEvent(tasm, context.event_type, context.event_name, params);
@@ -149,10 +174,21 @@ void TouchEventHandler::HandleEventOperations(TemplateAssembler *tasm,
   }
 }
 
-void TouchEventHandler::HandleTouchEvent(TemplateAssembler *tasm,
-                                         const std::string &page_name,
-                                         const std::string &name,
-                                         const EventInfo &info) {
+void TouchEventHandler::ResetInputStateForTemplate() {
+  current_touches_ = lepus::Value(lepus::CArray::Create());
+  // Retained old events keep their own state/snapshots; the new page gets a
+  // fresh state on its first event rather than inheriting a held contact.
+  touch_state_.reset();
+  long_press_consumed_ = false;
+  need_erase_touches_ = false;
+  event_queue_.clear();
+  gesture_manager_ = lepus::Value();
+}
+
+void TouchEventHandler::HandleTouchEvent(TemplateAssembler* tasm,
+                                         const std::string& page_name,
+                                         const std::string& name,
+                                         const EventInfo& info) {
   TRACE_EVENT(LYNX_TRACE_CATEGORY, TOUCH_EVENT_HANDLE_TOUCH_EVENT,
               [&page_name, &name, instance_id = tasm->GetInstanceId()](
                   lynx::perfetto::EventContext ctx) {
@@ -170,6 +206,9 @@ void TouchEventHandler::HandleTouchEvent(TemplateAssembler *tasm,
   }
 
   if (tasm->EnableEventHandleRefactor()) {
+    if (!touch_state_) {
+      touch_state_ = std::make_shared<event::TouchEventState>();
+    }
     if (info.is_multi_finger) {
       for (auto events : *info.params.Table()) {
         int tag = std::stoi(events.first.str());
@@ -180,6 +219,7 @@ void TouchEventHandler::HandleTouchEvent(TemplateAssembler *tasm,
         }
         auto event = fml::MakeRefCounted<event::TouchEvent>(name, info.params,
                                                             info.timestamp);
+        event->SetTouchState(touch_state_);
         event::EventDispatcher::DispatchEvent(*target, std::move(event));
       }
     } else {
@@ -191,13 +231,20 @@ void TouchEventHandler::HandleTouchEvent(TemplateAssembler *tasm,
       auto event = fml::MakeRefCounted<event::TouchEvent>(
           name, info.x, info.y, info.page_x, info.page_y, info.client_x,
           info.client_y, info.timestamp);
+      event->SetTouchState(touch_state_);
       event::EventDispatcher::DispatchEvent(*target, std::move(event));
     }
+    if (info.is_multi_finger && name == EVENT_TOUCH_END)
+      RetireContacts(info.params, touch_state_->current_touches);
+    if (name == EVENT_TOUCH_CANCEL &&
+        (!info.is_multi_finger ||
+         !RetireContacts(info.params, touch_state_->current_touches)))
+      touch_state_->current_touches = lepus_value(lepus::CArray::Create());
     return;
   }
 
-  const auto &f = [this, name](const auto &chain, const auto &option,
-                               bool &long_press_consumed) {
+  const auto& f = [this, name](const auto& chain, const auto& option,
+                               bool& long_press_consumed) {
     if (name == EVENT_TOUCH_START) {
       // TODO(hexionghui): Fix the problem: When one finger is long pressed and
       // one finger is tapped, the tap event will be triggered after the long
@@ -212,7 +259,7 @@ void TouchEventHandler::HandleTouchEvent(TemplateAssembler *tasm,
       LOGI("Lynx Send Tap Event failed, longpress consumed");
       return ops;
     }
-    const auto &consume = HandleEventInternal(chain, name, option, ops);
+    const auto& consume = HandleEventInternal(chain, name, option, ops);
     if (name == EVENT_LONG_PRESS) {
       long_press_consumed = consume;
     }
@@ -228,8 +275,8 @@ void TouchEventHandler::HandleTouchEvent(TemplateAssembler *tasm,
                  .capture_phase_ = true,
                  .lepus_event_ = false,
                  .from_frontend_ = false},
-      .get_event_params = [this, &name, &info](Element *target,
-                                               Element *current_target,
+      .get_event_params = [this, &name, &info](Element* target,
+                                               Element* current_target,
                                                bool is_js_event) {
         return GetTouchEventParam(name, target, current_target, info,
                                   is_js_event);
@@ -239,16 +286,26 @@ void TouchEventHandler::HandleTouchEvent(TemplateAssembler *tasm,
     need_erase_touches_ = false;
     for (auto events : *info.params.Table()) {
       int tag = std::stoi(events.first.str());
-      const auto &chain = GenerateResponseChain(
+      const auto& chain = GenerateResponseChain(
           tasm ? tasm->page_proxy() : nullptr, tag, context.option);
       auto ops = f(chain, context.option, long_press_consumed_);
+      if (ops.empty() && !chain.empty() &&
+          (name == EVENT_TOUCH_START || name == EVENT_TOUCH_MOVE)) {
+        // Contact lifetime is independent of whether the application binds
+        // this phase. Populate/update starts even when only touchmove is
+        // observed, so later callbacks see the real touch set.
+        (void)GetTouchEventParam(name, chain.front(), chain.front(), info,
+                                 true);
+      }
       HandleEventOperations(tasm, context, ops);
     }
-    if (name == EVENT_TOUCH_CANCEL) {
+    if (name == EVENT_TOUCH_END) RetireContacts(info.params, current_touches_);
+    if (name == EVENT_TOUCH_CANCEL &&
+        !RetireContacts(info.params, current_touches_)) {
       current_touches_ = lepus_value(lepus::CArray::Create());
     }
   } else {
-    const auto &chain = GenerateResponseChain(
+    const auto& chain = GenerateResponseChain(
         tasm ? tasm->page_proxy() : nullptr, info.tag, context.option);
     auto ops = f(chain, context.option, long_press_consumed_);
     HandleEventOperations(tasm, context, ops);
@@ -266,10 +323,10 @@ void TouchEventHandler::HandleTouchEvent(TemplateAssembler *tasm,
 * @param gesture_id The id for the gesture event
 * @param param The Lepus script / object associated with the gesture event
 */
-void TouchEventHandler::HandleGestureEvent(TemplateAssembler *tasm,
-                                           const base::String &name, int tag,
+void TouchEventHandler::HandleGestureEvent(TemplateAssembler* tasm,
+                                           const base::String& name, int tag,
                                            int gesture_id,
-                                           const lepus::Value &params) {
+                                           const lepus::Value& params) {
   TRACE_EVENT(LYNX_TRACE_CATEGORY, TOUCH_EVENT_HANDLE_GESTURE_EVENT, "name",
               name.str());
   // Check if tasm and page is not null
@@ -284,7 +341,7 @@ void TouchEventHandler::HandleGestureEvent(TemplateAssembler *tasm,
     return;
   }
 
-  const auto &client = tasm->page_proxy()->element_manager();
+  const auto& client = tasm->page_proxy()->element_manager();
 
   // Ensure that the element manager and node manager are not null.
   if (!client || !client->node_manager()) {
@@ -293,22 +350,22 @@ void TouchEventHandler::HandleGestureEvent(TemplateAssembler *tasm,
   }
 
   // Get the target element
-  Element *target_node = node_manager_->Get(tag);
+  Element* target_node = node_manager_->Get(tag);
   if (!target_node) {
     LOGE("HandleGestureEvent error: target_node is null.");
     return;
   }
 
   // Retrieve the gesture detector for the specified gesture ID.
-  const auto &gesture_map = target_node->gesture_map();
-  const auto &gesture_detector = gesture_map.find(gesture_id);
+  const auto& gesture_map = target_node->gesture_map();
+  const auto& gesture_detector = gesture_map.find(gesture_id);
   if (gesture_detector == gesture_map.end()) {
     LOGE("Gesture detector not found for id" << gesture_id);
     return;
   }
 
   // Retrieve the list of gesture callbacks for the gesture detector.
-  const auto &gesture_callbacks = gesture_detector->second->gesture_callbacks();
+  const auto& gesture_callbacks = gesture_detector->second->gesture_callbacks();
   if (gesture_callbacks.empty()) {
     LOGE("No gesture callbacks defined for gesture detector with id "
          << gesture_id);
@@ -316,9 +373,9 @@ void TouchEventHandler::HandleGestureEvent(TemplateAssembler *tasm,
   }
 
   // Find the gesture callback with the specified name.
-  const auto &it = std::find_if(
+  const auto& it = std::find_if(
       gesture_callbacks.begin(), gesture_callbacks.end(),
-      [&name](const auto &callback) { return callback.name_ == name; });
+      [&name](const auto& callback) { return callback.name_ == name; });
   if (it == gesture_callbacks.end()) {
     LOGE("Gesture callback with name " << name.str() << " not found");
     return;
@@ -360,10 +417,10 @@ void TouchEventHandler::HandleGestureEvent(TemplateAssembler *tasm,
                      handler.get(), gesture_params, target_node->impl_id());
 }
 
-void TouchEventHandler::HandleCustomEvent(TemplateAssembler *tasm,
-                                          const std::string &name, int tag,
-                                          const lepus::Value &params,
-                                          const std::string &pname) {
+void TouchEventHandler::HandleCustomEvent(TemplateAssembler* tasm,
+                                          const std::string& name, int tag,
+                                          const lepus::Value& params,
+                                          const std::string& pname) {
   TRACE_EVENT(LYNX_TRACE_CATEGORY, TOUCH_EVENT_HANDLE_CUSTOM_EVENT,
               [&name, instance_id = tasm->GetInstanceId()](
                   lynx::perfetto::EventContext ctx) {
@@ -402,7 +459,7 @@ void TouchEventHandler::HandleCustomEvent(TemplateAssembler *tasm,
                         .lepus_event_ = false,
                         .from_frontend_ = false};
   EventOpsVector ops;
-  const auto &chain =
+  const auto& chain =
       GenerateResponseChain(tasm ? tasm->page_proxy() : nullptr, tag, option);
   HandleEventInternal(chain, name, option, ops);
   EventContext context = {
@@ -411,7 +468,7 @@ void TouchEventHandler::HandleCustomEvent(TemplateAssembler *tasm,
       .page_name = "",
       .option = option,
       .get_event_params = [this, &name, &pname, &option, &params](
-                              Element *target, Element *current_target,
+                              Element* target, Element* current_target,
                               bool is_js_event) {
         return GetCustomEventParam(name, pname, option, target, current_target,
                                    params, is_js_event);
@@ -427,18 +484,18 @@ void TouchEventHandler::HandlePseudoStatusChanged(int32_t id,
   LOGI("HandlePseudoStatusChanged sign:"
        << id << " , with pre_status: " << pre_status
        << " , and current_status:" << current_status);
-  Element *element = node_manager_->Get(id);
+  Element* element = node_manager_->Get(id);
   if (element) {
     element->OnPseudoStatusChanged(pre_status, current_status);
   }
 }
 
-void TouchEventHandler::FireEvent(const EventType &type,
-                                  const std::string &page_name,
-                                  const EventHandler *handler,
-                                  const Element *target,
-                                  const Element *current_target,
-                                  const lepus::Value &params) const {
+void TouchEventHandler::FireEvent(const EventType& type,
+                                  const std::string& page_name,
+                                  const EventHandler* handler,
+                                  const Element* target,
+                                  const Element* current_target,
+                                  const lepus::Value& params) const {
   uint64_t trace_flow_id = TRACE_FLOW_ID();
   TRACE_EVENT(LYNX_TRACE_CATEGORY, TOUCH_EVENT_FIRE_EVENT,
               [trace_flow_id](lynx::perfetto::EventContext ctx) {
@@ -456,19 +513,19 @@ void TouchEventHandler::FireEvent(const EventType &type,
   }
 }
 
-void TouchEventHandler::FireEventForAir(TemplateAssembler *tasm,
-                                        const EventType &type,
-                                        const std::string &page_name,
-                                        const EventHandler *handler,
-                                        const Element *target,
-                                        const Element *current_target,
-                                        const lepus::Value &params) const {
+void TouchEventHandler::FireEventForAir(TemplateAssembler* tasm,
+                                        const EventType& type,
+                                        const std::string& page_name,
+                                        const EventHandler* handler,
+                                        const Element* target,
+                                        const Element* current_target,
+                                        const lepus::Value& params) const {
   TRACE_EVENT(LYNX_TRACE_CATEGORY, TOUCH_EVENT_FIRE_EVENT_FOR_AIR);
 
   // In Air Mode, page/component's event triggered by specific lepus function.
   bool in_component = current_target->InComponent();
   auto vmContext = tasm->FindEntry(DEFAULT_ENTRY_NAME)->GetVm();
-  auto *parentComponent = current_target->GetParentComponentElement();
+  auto* parentComponent = current_target->GetParentComponentElement();
   if (!in_component) {
     LOGI("lynx_air, SendPageEvent, event_name="
          << handler->name().str() << ", handler=" << handler->function().str());
@@ -487,8 +544,8 @@ void TouchEventHandler::FireEventForAir(TemplateAssembler *tasm,
 }
 
 void TouchEventHandler::ApplyEventTargetParams(lepus::DictionaryPtr params,
-                                               const Element *target,
-                                               const Element *current_target,
+                                               const Element* target,
+                                               const Element* current_target,
                                                bool is_js_event) const {
   if (!params || !target || !current_target) {
     return;
@@ -508,9 +565,9 @@ void TouchEventHandler::ApplyEventTargetParams(lepus::DictionaryPtr params,
 }
 
 // TODO(hexionghui): Use the new event logic to handle MouseEvent.
-void TouchEventHandler::HandleBubbleEvent(TemplateAssembler *tasm,
-                                          const std::string &page_name,
-                                          const std::string &name, int tag,
+void TouchEventHandler::HandleBubbleEvent(TemplateAssembler* tasm,
+                                          const std::string& page_name,
+                                          const std::string& name, int tag,
                                           lepus::DictionaryPtr params) {
   TRACE_EVENT(LYNX_TRACE_CATEGORY, TOUCH_EVENT_HANDLE_BUBBLE_EVENT, "page_name",
               page_name, "name", name);
@@ -533,6 +590,7 @@ void TouchEventHandler::HandleBubbleEvent(TemplateAssembler *tasm,
     // `tap` event cannot be triggered after a long press. Therefore, we need to
     // modify the `long_press_consumed_` variable of `TouchEvent` accordingly.
     event::TouchEvent::long_press_consumed_ = false;
+    if (touch_state_) touch_state_->long_press_consumed = false;
   }
   bool bubbles = true;
   // According to the W3C specification, the `mouseenter` and `mouseleave`
@@ -552,13 +610,13 @@ void TouchEventHandler::HandleBubbleEvent(TemplateAssembler *tasm,
                  .capture_phase_ = true,
                  .lepus_event_ = false,
                  .from_frontend_ = false},
-      .get_event_params = [this, &params](Element *target,
-                                          Element *current_target,
+      .get_event_params = [this, &params](Element* target,
+                                          Element* current_target,
                                           bool is_js_event) {
         ApplyEventTargetParams(params, target, current_target, is_js_event);
         return lepus::Value::Clone(lepus::Value(params));
       }};
-  const auto &chain = GenerateResponseChain(tasm ? tasm->page_proxy() : nullptr,
+  const auto& chain = GenerateResponseChain(tasm ? tasm->page_proxy() : nullptr,
                                             tag, context.option);
   EventOpsVector ops;
   HandleEventInternal(chain, name, context.option, ops);
@@ -566,8 +624,8 @@ void TouchEventHandler::HandleBubbleEvent(TemplateAssembler *tasm,
 }
 
 void TouchEventHandler::CallJSFunctionInLepusEvent(
-    const std::string &component_id, const std::string &name,
-    const lepus::Value &params) {
+    const std::string& component_id, const std::string& name,
+    const lepus::Value& params) {
 #if ENABLE_LEPUSNG_WORKLET
   auto args = lepus::CArray::Create();
   args->emplace_back(component_id);
@@ -584,8 +642,8 @@ void TouchEventHandler::CallJSFunctionInLepusEvent(
 }
 
 void TouchEventHandler::HandleTriggerComponentEvent(
-    TemplateAssembler *tasm, const std::string &event_name,
-    const lepus::Value &data) {
+    TemplateAssembler* tasm, const std::string& event_name,
+    const lepus::Value& data) {
   TRACE_EVENT(LYNX_TRACE_CATEGORY, TOUCH_EVENT_TRIGGER_COMPONENT_EVENT, "name",
               event_name);
   LOGI("HandleTriggerComponentEvent event: " << event_name);
@@ -631,7 +689,7 @@ void TouchEventHandler::HandleTriggerComponentEvent(
     }
   }
 
-  Element *component_element = nullptr;
+  Element* component_element = nullptr;
   // In radon diff, execute HandleTriggerComponent, use Radon Node to find
   // Element. This is because in the list, there are currently some situations
   // where the component element corresponding to the Component ID is a wild
@@ -647,7 +705,7 @@ void TouchEventHandler::HandleTriggerComponentEvent(
     if (!base::StringToInt(id, long_id, kBase)) {
       return;
     }
-    RadonComponent *component =
+    RadonComponent* component =
         page->ComponentWithId(static_cast<int>(long_id));
     // Enabling devtool will re-add elements to the component where the element
     // has been removed, resulting in inconsistent performance between opening
@@ -693,7 +751,7 @@ void TouchEventHandler::HandleTriggerComponentEvent(
   EventOption option{bubbles, composed, capture_phase, .lepus_event_ = false,
                      .from_frontend_ = true};
   EventOpsVector ops;
-  const auto &chain = GenerateResponseChain(page, component_element, option);
+  const auto& chain = GenerateResponseChain(page, component_element, option);
   HandleEventInternal(chain, event_name, option, ops);
   EventContext context = {
       .event_type = EventType::kComponent,
@@ -701,7 +759,7 @@ void TouchEventHandler::HandleTriggerComponentEvent(
       .page_name = "",
       .option = option,
       .get_event_params = [this, &event_name, &option, &msg](
-                              Element *target, Element *current_target,
+                              Element* target, Element* current_target,
                               bool is_js_event) {
         return GetCustomEventParam(event_name, kDetail, option, target,
                                    current_target, msg, is_js_event);
@@ -711,18 +769,18 @@ void TouchEventHandler::HandleTriggerComponentEvent(
 }
 
 void TouchEventHandler::HandleJSCallbackLepusEvent(const int64_t callback_id,
-                                                   TemplateAssembler *tasm,
-                                                   const lepus::Value &data) {
+                                                   TemplateAssembler* tasm,
+                                                   const lepus::Value& data) {
 #if ENABLE_LEPUSNG_WORKLET
   task_handler_->InvokeWithTaskID(callback_id, data, tasm);
 #endif
 }
 
 ResponseChainVector TouchEventHandler::GenerateResponseChain(
-    PageProxy *proxy, int tag, const EventOption &option) {
+    PageProxy* proxy, int tag, const EventOption& option) {
   // Should always return variable chain to make NRVO work.
   ResponseChainVector chain;
-  Element *target_node = node_manager_->Get(tag);
+  Element* target_node = node_manager_->Get(tag);
 
   if (target_node == nullptr) {
     return chain;
@@ -764,7 +822,7 @@ ResponseChainVector TouchEventHandler::GenerateResponseChain(
         break;
       }
 
-      target_node = static_cast<Element *>(target_node->parent());
+      target_node = static_cast<Element*>(target_node->parent());
     }
   } else {
     chain.push_back(target_node);
@@ -773,7 +831,7 @@ ResponseChainVector TouchEventHandler::GenerateResponseChain(
 }
 
 ResponseChainVector TouchEventHandler::GenerateResponseChain(
-    PageProxy *proxy, Element *component, const EventOption &option) {
+    PageProxy* proxy, Element* component, const EventOption& option) {
   // Should always return variable chain to make NRVO work.
   ResponseChainVector chain;
   if (component == nullptr) {
@@ -792,11 +850,11 @@ ResponseChainVector TouchEventHandler::GenerateResponseChain(
 
   chain.push_back(component);
 
-  auto *root_component = component->GetParentComponentElement();
-  auto *current_node = component;
+  auto* root_component = component->GetParentComponentElement();
+  auto* current_node = component;
 
   while (current_node != nullptr) {
-    auto *next_node = current_node->parent();
+    auto* next_node = current_node->parent();
     if (!next_node || current_node == next_node) {
       break;
     }
@@ -819,8 +877,8 @@ ResponseChainVector TouchEventHandler::GenerateResponseChain(
 }
 
 lepus::Value TouchEventHandler::GetTouchEventParam(
-    const base::String &handler, const Element *target,
-    const Element *current_target, const EventInfo &info,
+    const base::String& handler, const Element* target,
+    const Element* current_target, const EventInfo& info,
     bool is_js_event) const {
   if (info.is_multi_finger) {
     return GetTouchEventParam(handler, target, current_target, info.params,
@@ -833,8 +891,8 @@ lepus::Value TouchEventHandler::GetTouchEventParam(
 }
 
 lepus::Value TouchEventHandler::GetTouchEventParam(
-    const base::String &handler, const Element *target,
-    const Element *current_target, float x, float y, float client_x,
+    const base::String& handler, const Element* target,
+    const Element* current_target, float x, float y, float client_x,
     float client_y, float page_x, float page_y, bool is_js_event,
     int64_t timestamp) const {
   BASE_STATIC_STRING_DECL(kType, "type");
@@ -916,10 +974,10 @@ lepus::Value TouchEventHandler::GetTouchEventParam(
  *   ui2 tag: ...
  * }
  */
-lepus_value TouchEventHandler::GetTouchEventParam(const base::String &handler,
-                                                  const Element *target,
-                                                  const Element *current_target,
-                                                  const lepus_value &params,
+lepus_value TouchEventHandler::GetTouchEventParam(const base::String& handler,
+                                                  const Element* target,
+                                                  const Element* current_target,
+                                                  const lepus_value& params,
                                                   bool is_js_event,
                                                   int64_t timestamp) const {
   BASE_STATIC_STRING_DECL(kType, "type");
@@ -942,25 +1000,11 @@ lepus_value TouchEventHandler::GetTouchEventParam(const base::String &handler,
   // keep detail reserved, no parameter passed now.
   auto detail = lepus::Dictionary::Create();
   float detail_x = 0.f, detail_y = 0.f;
+  bool detail_set = false;
 
-  ElementManager *manager = target->element_manager();
+  ElementManager* manager = target->element_manager();
   bool enable_multi_touch_params_compatible =
       manager ? manager->GetEnableMultiTouchParamsCompatible() : false;
-
-  // if touch_cancel, current_touches will be cleaned after send_event_function
-  // is called, because GetTouchEventParam is called in loop
-  if (handler == EVENT_TOUCH_CANCEL) {
-    if (enable_multi_touch_params_compatible) {
-      dict.get()->SetValue(kChangedTouches,
-                           lepus::Value::Clone(current_touches_));
-      dict.get()->SetValue(kTouches, lepus::Value::Clone(current_touches_));
-    } else {
-      dict.get()->SetValue(kChangedTouches,
-                           lepus::Value::Clone(current_touches_));
-      dict.get()->SetValue(kTouches, lepus::CArray::Create());
-    }
-    return lepus_value(std::move(dict));
-  }
 
   BASE_STATIC_STRING_DECL(kX, "x");
   BASE_STATIC_STRING_DECL(kY, "y");
@@ -976,14 +1020,14 @@ lepus_value TouchEventHandler::GetTouchEventParam(const base::String &handler,
   auto touches_with_deleted = lepus::Value::Clone(current_touches_);
   const float layouts_unit_per_px =
       current_target->element_manager()->GetLynxEnvConfig().LayoutsUnitPerPx();
-  for (const auto &ui_events : *(params.Table())) {
+  for (const auto& ui_events : *(params.Table())) {
     // ui_events: {ui tag, ui events}
     if (ui_events.second.IsArray()) {
       // events: including all touches that target is the same ui.
       auto events = ui_events.second.Array();
       for (size_t i = 0; i < events->size(); ++i) {
         // get event info
-        const auto &event_info = events->get(i).Array();
+        const auto& event_info = events->get(i).Array();
 
         int64_t identifier = static_cast<int64_t>(event_info->get(0).Number());
         float client_x = event_info->get(1).Number();
@@ -993,9 +1037,13 @@ lepus_value TouchEventHandler::GetTouchEventParam(const base::String &handler,
         float x = event_info->get(5).Number();
         float y = event_info->get(6).Number();
 
-        if (identifier == 0) {
+        // Native desktop contacts need not include identifier zero. Keep the
+        // historical primary-contact preference and otherwise use the first
+        // changed contact rather than returning a bogus (0, 0) detail.
+        if (identifier == 0 || !detail_set) {
           detail_x = page_x / layouts_unit_per_px;
           detail_y = page_y / layouts_unit_per_px;
+          detail_set = true;
         }
 
         auto touch = lepus::Dictionary::Create();
@@ -1036,10 +1084,20 @@ lepus_value TouchEventHandler::GetTouchEventParam(const base::String &handler,
   detail.get()->SetValue(kX, detail_x);
   detail.get()->SetValue(kY, detail_y);
   dict.get()->SetValue(kDetail, std::move(detail));
+  if (handler == EVENT_TOUCH_CANCEL && changed_touches->size() == 0)
+    changed_touches = lepus::Value::Clone(touches_with_deleted).Array();
   dict.get()->SetValue(kChangedTouches, std::move(changed_touches));
   // if not using clone, in further process, current_touches_ will be turned to
   // readonly.
-  if (enable_multi_touch_params_compatible && handler == EVENT_TOUCH_END) {
+  if (handler == EVENT_TOUCH_CANCEL) {
+    auto remaining = lepus::Value::Clone(current_touches_);
+    if (!RetireContacts(params, remaining))
+      remaining = lepus::Value(lepus::CArray::Create());
+    dict.get()->SetValue(kTouches, enable_multi_touch_params_compatible
+                                       ? std::move(touches_with_deleted)
+                                       : std::move(remaining));
+  } else if (enable_multi_touch_params_compatible &&
+             handler == EVENT_TOUCH_END) {
     dict.get()->SetValue(kTouches, std::move(touches_with_deleted));
   } else {
     dict.get()->SetValue(kTouches, lepus::Value::Clone(current_touches_));
@@ -1048,8 +1106,8 @@ lepus_value TouchEventHandler::GetTouchEventParam(const base::String &handler,
 }
 
 lepus::Value TouchEventHandler::GetTargetInfo(int32_t impl_id,
-                                              const AttributeHolder *holder,
-                                              const Element *element,
+                                              const AttributeHolder* holder,
+                                              const Element* element,
                                               bool is_js_event) {
   auto dict = lepus::Dictionary::Create();
   if (holder != nullptr) {
@@ -1060,12 +1118,12 @@ lepus::Value TouchEventHandler::GetTargetInfo(int32_t impl_id,
 
     dict.get()->SetValue(kId, holder->idSelector());
     auto data_set = lepus::Dictionary::Create();
-    for (const auto &[key, value] : holder->dataset()) {
+    for (const auto& [key, value] : holder->dataset()) {
       data_set.get()->SetValue(key, value);
     }
     dict.get()->SetValue(kDataset, std::move(data_set));
     dict.get()->SetValue(kUid, impl_id);
-    ElementManager *manager = element ? element->element_manager() : nullptr;
+    ElementManager* manager = element ? element->element_manager() : nullptr;
     if (manager && manager->GetEnableEventTargetInfoNodeIndex()) {
       dict.get()->SetValue(kNodeIndex, element->NodeIndex());
     }
@@ -1075,16 +1133,16 @@ lepus::Value TouchEventHandler::GetTargetInfo(int32_t impl_id,
   if (element != nullptr && !is_js_event) {
     BASE_STATIC_STRING_DECL(kElementRefptr, "elementRefptr");
     dict.get()->SetValue(kElementRefptr,
-                         fml::RefPtr<Element>(const_cast<Element *>(element)));
+                         fml::RefPtr<Element>(const_cast<Element*>(element)));
   }
 
   return lepus::Value(std::move(dict));
 }
 
 lepus::Value TouchEventHandler::GetCustomEventParam(
-    const std::string &name, const std::string &pname,
-    const EventOption &option, Element *target, Element *current_target,
-    const lepus::Value &data, bool is_js_event) const {
+    const std::string& name, const std::string& pname,
+    const EventOption& option, Element* target, Element* current_target,
+    const lepus::Value& data, bool is_js_event) const {
   BASE_STATIC_STRING_DECL(kType, "type");
   BASE_STATIC_STRING_DECL(kTarget, "target");
   BASE_STATIC_STRING_DECL(kCurrentTarget, "currentTarget");
@@ -1149,7 +1207,7 @@ lepus::Value TouchEventHandler::GetCustomEventParam(
       option.from_frontend_) {
     if (data.IsObject()) {
       ForEachLepusValue(
-          data, [&dict](const lepus::Value &key, const lepus::Value &value) {
+          data, [&dict](const lepus::Value& key, const lepus::Value& value) {
             dict->SetValue(key.String(), value);
           });
     } else {
@@ -1162,8 +1220,8 @@ lepus::Value TouchEventHandler::GetCustomEventParam(
 }
 
 bool TouchEventHandler::HandleEventInternal(
-    const ResponseChainVector &response_chain, const std::string &event_name,
-    const EventOption &option, EventOpsVector &operation) {
+    const ResponseChainVector& response_chain, const std::string& event_name,
+    const EventOption& option, EventOpsVector& operation) {
   TRACE_EVENT(LYNX_TRACE_CATEGORY, TOUCH_EVENT_HANDLE_EVENT_INTERNAL, "name",
               event_name);
   if (response_chain.empty()) {
@@ -1174,9 +1232,9 @@ bool TouchEventHandler::HandleEventInternal(
     return false;
   }
 
-  Element *target = *response_chain.begin();
+  Element* target = *response_chain.begin();
   if (!option.lepus_event_) {
-    for (const auto &current_target : response_chain) {
+    for (const auto& current_target : response_chain) {
       if (current_target && current_target->EnableTriggerGlobalEvent()) {
         operation.emplace_back(nullptr, target, current_target, true);
       }
@@ -1185,10 +1243,10 @@ bool TouchEventHandler::HandleEventInternal(
 
   base::String base_str_name(event_name);
 
-  ElementManager *manager = target->element_manager();
+  ElementManager* manager = target->element_manager();
   if (manager->GetGlobalBindElementIds(base_str_name).size() > 0) {
-    for (const auto &id : manager->GetGlobalBindElementIds(base_str_name)) {
-      Element *cur_target = node_manager_->Get(id);
+    for (const auto& id : manager->GetGlobalBindElementIds(base_str_name)) {
+      Element* cur_target = node_manager_->Get(id);
       if (cur_target == nullptr) {
         LOGI(
             "TouchEventHandler::HandleEventInternal global bind current target "
@@ -1205,7 +1263,7 @@ bool TouchEventHandler::HandleEventInternal(
         continue;
       }
 
-      const auto &set = cur_target->GlobalBindTarget();
+      const auto& set = cur_target->GlobalBindTarget();
       if (!set.has_value() || set->empty()) {
         // if set is empty, means the target is all other elements
         operation.append(
@@ -1213,7 +1271,7 @@ bool TouchEventHandler::HandleEventInternal(
                 base_str_name, cur_target, target)));
       } else {
         if (option.bubbles_) {
-          for (const auto &target : response_chain) {
+          for (const auto& target : response_chain) {
             operation.append(
                 std::move(TouchEventHandler::get_global_bind_operations_f_(
                     base_str_name, cur_target, target, *set)));
@@ -1230,7 +1288,7 @@ bool TouchEventHandler::HandleEventInternal(
   bool consume = false;
   bool capture = false;
   if (option.capture_phase_) {
-    Element *cur_target = nullptr;
+    Element* cur_target = nullptr;
     for (auto iter = response_chain.rbegin(); iter != response_chain.rend();
          ++iter) {
       cur_target = *iter;
@@ -1263,7 +1321,7 @@ bool TouchEventHandler::HandleEventInternal(
   }
 
   if (!capture) {
-    for (auto *cur_target : response_chain) {
+    for (auto* cur_target : response_chain) {
       if (cur_target == nullptr) break;
       auto handlers =
           TouchEventHandler::get_handlers_f_(cur_target, base_str_name, false);
@@ -1295,11 +1353,11 @@ bool TouchEventHandler::HandleEventInternal(
         break;
       }
     }  // for
-  }    // if
+  }  // if
   return consume;
 }
 
-std::string TouchEventHandler::GetEventType(const EventType &type) const {
+std::string TouchEventHandler::GetEventType(const EventType& type) const {
   std::string str;
   switch (type) {
     case EventType::kTouch:
@@ -1321,11 +1379,11 @@ std::string TouchEventHandler::GetEventType(const EventType &type) const {
   return str;
 }
 
-void TouchEventHandler::SendPageEvent(const EventType &type,
-                                      const std::string &page_name,
-                                      const std::string &event_name,
-                                      const std::string &handler,
-                                      const lepus::Value &info,
+void TouchEventHandler::SendPageEvent(const EventType& type,
+                                      const std::string& page_name,
+                                      const std::string& event_name,
+                                      const std::string& handler,
+                                      const lepus::Value& info,
                                       uint64_t trace_flow_id) const {
   LOGI("SendPageEvent " << GetEventType(type) << ": " << event_name
                         << " with function: " << handler);
@@ -1342,18 +1400,18 @@ void TouchEventHandler::SendPageEvent(const EventType &type,
   event->SetTraceFlowId(trace_flow_id);
   context_proxy_delegate_.DispatchMessageEvent(std::move(event));
   if (type != EventType::kComponent) {
-    constexpr const static char *kPrefix = "Page";
+    constexpr const static char* kPrefix = "Page";
     tasm::replay::ReplayController::SendFileByAgent(
         kPrefix + GetEventType(type),
         tasm::replay::ReplayController::ConvertEventInfo(info));
   }
 }
 
-void TouchEventHandler::PublishComponentEvent(const EventType &type,
-                                              const std::string &component_id,
-                                              const std::string &event_name,
-                                              const std::string &handler,
-                                              const lepus::Value &info,
+void TouchEventHandler::PublishComponentEvent(const EventType& type,
+                                              const std::string& component_id,
+                                              const std::string& event_name,
+                                              const std::string& handler,
+                                              const lepus::Value& info,
                                               uint64_t trace_flow_id) const {
   LOGI("PublishComponentEvent " << GetEventType(type) << ": " << event_name
                                 << " with function: " << handler);
@@ -1371,17 +1429,17 @@ void TouchEventHandler::PublishComponentEvent(const EventType &type,
   event->SetTraceFlowId(trace_flow_id);
   context_proxy_delegate_.DispatchMessageEvent(std::move(event));
   if (type != EventType::kComponent) {
-    constexpr const static char *kPrefix = "Component";
+    constexpr const static char* kPrefix = "Component";
     tasm::replay::ReplayController::SendFileByAgent(
         kPrefix + GetEventType(type),
         tasm::replay::ReplayController::ConvertEventInfo(info));
   }
 }
 
-void TouchEventHandler::SendGlobalEvent(TemplateAssembler *tasm,
-                                        const EventType &type,
-                                        const std::string &name,
-                                        const lepus::Value &info) const {
+void TouchEventHandler::SendGlobalEvent(TemplateAssembler* tasm,
+                                        const EventType& type,
+                                        const std::string& name,
+                                        const lepus::Value& info) const {
   LOGI("SendGlobalEvent " << GetEventType(type) << ": " << name);
   auto args = lepus::CArray::Create();
   args->emplace_back(name);
@@ -1394,7 +1452,7 @@ void TouchEventHandler::SendGlobalEvent(TemplateAssembler *tasm,
       std::make_unique<pub::ValueImplLepus>(lepus::Value(std::move(args))));
   context_proxy_delegate_.DispatchMessageEvent(std::move(event));
 
-  auto *native_context_proxy =
+  auto* native_context_proxy =
       tasm != nullptr
           ? tasm->GetContextProxy(runtime::ContextProxy::Type::kNative)
           : nullptr;
@@ -1416,7 +1474,7 @@ void TouchEventHandler::SendGlobalEvent(TemplateAssembler *tasm,
   }
 
   if (type != EventType::kComponent) {
-    constexpr const static char *kPrefix = "Global";
+    constexpr const static char* kPrefix = "Global";
     tasm::replay::ReplayController::SendFileByAgent(
         kPrefix + GetEventType(type),
         tasm::replay::ReplayController::ConvertEventInfo(info));
@@ -1424,18 +1482,18 @@ void TouchEventHandler::SendGlobalEvent(TemplateAssembler *tasm,
 }
 
 void TouchEventHandler::TriggerLepusBridgesAsync(
-    const EventType &type, TemplateAssembler *tasm,
-    const std::string &event_name,
-    const std::vector<PiperEventContent> &piper_event_vec) const {
-  for (auto &event : piper_event_vec) {
-    const auto &func_name = event.piper_func_name_.str();
+    const EventType& type, TemplateAssembler* tasm,
+    const std::string& event_name,
+    const std::vector<PiperEventContent>& piper_event_vec) const {
+  for (auto& event : piper_event_vec) {
+    const auto& func_name = event.piper_func_name_.str();
     auto func_args = event.piper_func_args_;
     LOGI("TriggerPiperEventAsync " << GetEventType(type) << ": " << event_name
                                    << " with function: " << func_name);
 
     tasm->TriggerLepusBridgeAsync(func_name, func_args);
     if (type != EventType::kComponent) {
-      constexpr const static char *kPrefix = "Bridge";
+      constexpr const static char* kPrefix = "Bridge";
       tasm::replay::ReplayController::SendFileByAgent(
           kPrefix + GetEventType(type),
           tasm::replay::ReplayController::ConvertEventInfo(func_args));
@@ -1443,7 +1501,7 @@ void TouchEventHandler::TriggerLepusBridgesAsync(
   }
 }
 
-void TouchEventHandler::EnsureGestureManager(runtime::MTSRuntime *context) {
+void TouchEventHandler::EnsureGestureManager(runtime::MTSRuntime* context) {
   // Ensure that the context is valid and the gesture_manager_ is empty
   if (context && gesture_manager_.IsEmpty()) {
     // Create a new object for gesture_manager_ using the provided context
@@ -1454,9 +1512,9 @@ void TouchEventHandler::EnsureGestureManager(runtime::MTSRuntime *context) {
 // This method is used to call the front-end framework layer entry function in
 // Fiber scenarios.
 std::optional<lepus::Value> TouchEventHandler::TriggerFiberElementWorklet(
-    tasm::TemplateAssembler *tasm, const lepus::Value &worklet_info,
-    const lepus::Value &event_param, int element_id, tasm::EventType type,
-    runtime::MTSRuntime *context) const {
+    tasm::TemplateAssembler* tasm, const lepus::Value& worklet_info,
+    const lepus::Value& event_param, int element_id, tasm::EventType type,
+    runtime::MTSRuntime* context) const {
   TRACE_EVENT(LYNX_TRACE_CATEGORY, TOUCH_EVENT_TRIGGER_FIBER_ELEMENT_WORKLET);
 
   if (tasm == nullptr) {
@@ -1511,9 +1569,9 @@ std::optional<lepus::Value> TouchEventHandler::TriggerFiberElementWorklet(
 }
 
 EventResult TouchEventHandler::FireElementWorklet(
-    EventContext &context, const std::string &component_id,
-    const std::string &entry_name, tasm::TemplateAssembler *tasm,
-    EventHandler *handler, const lepus::Value &value, int element_id) const {
+    EventContext& context, const std::string& component_id,
+    const std::string& entry_name, tasm::TemplateAssembler* tasm,
+    EventHandler* handler, const lepus::Value& value, int element_id) const {
   std::shared_ptr<PipelineOptions> current_option =
       std::make_shared<PipelineOptions>();
   tasm::PipelineScope pipeline_scope(tasm, current_option);
@@ -1546,7 +1604,7 @@ EventResult TouchEventHandler::FireElementWorklet(
 #endif  // ENABLE_LEPUSNG_WORKLET
   }
   if (context.event_type != EventType::kComponent) {
-    constexpr const static char *kPrefix = "Lepus";
+    constexpr const static char* kPrefix = "Lepus";
     tasm::replay::ReplayController::SendFileByAgent(
         kPrefix + GetEventType(context.event_type),
         tasm::replay::ReplayController::ConvertEventInfo(value));
@@ -1554,19 +1612,19 @@ EventResult TouchEventHandler::FireElementWorklet(
   return result;
 }
 
-void TouchEventHandler::StartEventGenerate(TemplateAssembler *tasm,
-                                           const std::string &page_name,
-                                           const lepus::Value &event_params) {
+void TouchEventHandler::StartEventGenerate(TemplateAssembler* tasm,
+                                           const std::string& page_name,
+                                           const lepus::Value& event_params) {
   if (!event_params.IsArrayOrJSArray() || event_params.GetLength() < 6) {
     return;
   }
-  const std::string &event_name = event_params.GetProperty(0).StdString();
+  const std::string& event_name = event_params.GetProperty(0).StdString();
   EventType event_type =
       static_cast<EventType>(event_params.GetProperty(1).Number());
   int32_t target_sign = event_params.GetProperty(2).Number();
   int64_t event_timestamp = event_params.GetProperty(3).Number();
   int64_t event_id = event_params.GetProperty(4).Number();
-  const lepus::Value &event_detail = event_params.GetProperty(5);
+  const lepus::Value& event_detail = event_params.GetProperty(5);
 
   LOGI("TouchEventHandler::StartEventGenerate "
        << tasm << " " << event_id << " " << event_name << " " << target_sign)
@@ -1614,7 +1672,7 @@ void TouchEventHandler::StartEventGenerate(TemplateAssembler *tasm,
                    .from_frontend_ = false},
         .get_event_params =
             [this, event_name, event_info](
-                Element *target, Element *current_target, bool is_js_event) {
+                Element* target, Element* current_target, bool is_js_event) {
               return GetTouchEventParam(event_name, target, current_target,
                                         *event_info, is_js_event);
             },
@@ -1623,16 +1681,16 @@ void TouchEventHandler::StartEventGenerate(TemplateAssembler *tasm,
         .event_id = event_id};
 
     if (is_multi_finger) {
-      for (auto &event : *event_info->params.Table()) {
+      for (auto& event : *event_info->params.Table()) {
         int target_sign = std::stoi(event.first.str());
-        const auto &event_chain =
+        const auto& event_chain =
             GenerateResponseChain(tasm ? tasm->page_proxy() : nullptr,
                                   target_sign, event_context.option);
         event_context.event_chain_map.insert_or_assign(target_sign,
                                                        std::move(event_chain));
       }
     } else {
-      const auto &event_chain =
+      const auto& event_chain =
           GenerateResponseChain(tasm ? tasm->page_proxy() : nullptr,
                                 target_sign, event_context.option);
       event_context.event_chain_map.insert_or_assign(target_sign,
@@ -1644,21 +1702,21 @@ void TouchEventHandler::StartEventGenerate(TemplateAssembler *tasm,
   HandleGlobalBindAndTriggerEvent(tasm, event_id);
 }
 
-void TouchEventHandler::HandleGlobalBindAndTriggerEvent(TemplateAssembler *tasm,
+void TouchEventHandler::HandleGlobalBindAndTriggerEvent(TemplateAssembler* tasm,
                                                         int64_t event_id) {
-  const auto &item = event_queue_.find(event_id);
+  const auto& item = event_queue_.find(event_id);
   if (item == event_queue_.end()) {
     LOGI("TouchEventHandler::HandleGlobalBindAndTriggerEvent not find"
          << tasm << " " << event_id)
     return;
   }
 
-  EventContext &event_context = item->second;
-  for (const auto &pair : event_context.event_chain_map) {
-    const std::string &event_name = event_context.event_name;
-    const EventOption &event_option = event_context.option;
+  EventContext& event_context = item->second;
+  for (const auto& pair : event_context.event_chain_map) {
+    const std::string& event_name = event_context.event_name;
+    const EventOption& event_option = event_context.option;
     int64_t target_sign = pair.first;
-    const ResponseChainVector &event_chain = pair.second;
+    const ResponseChainVector& event_chain = pair.second;
     LOGI("TouchEventHandler::HandleGlobalBindAndTriggerEvent "
          << tasm << " " << event_id << " " << event_name << " " << target_sign
          << " " << event_chain.size())
@@ -1667,20 +1725,20 @@ void TouchEventHandler::HandleGlobalBindAndTriggerEvent(TemplateAssembler *tasm,
     }
 
     EventOpsVector event_ops;
-    Element *target = *event_chain.begin();
+    Element* target = *event_chain.begin();
     if (!event_option.lepus_event_) {
-      for (const auto &current_target : event_chain) {
+      for (const auto& current_target : event_chain) {
         if (current_target && current_target->EnableTriggerGlobalEvent()) {
           event_ops.emplace_back(nullptr, target, current_target, true);
         }
       }
     }
 
-    ElementManager *manager = target->element_manager();
+    ElementManager* manager = target->element_manager();
     if (manager->GetGlobalBindElementIds(event_name).size() > 0) {
-      for (const auto &id : manager->GetGlobalBindElementIds(event_name)) {
-        Element *cur_target = node_manager_->Get(id);
-        const auto &set = cur_target->GlobalBindTarget();
+      for (const auto& id : manager->GetGlobalBindElementIds(event_name)) {
+        Element* cur_target = node_manager_->Get(id);
+        const auto& set = cur_target->GlobalBindTarget();
         if (!set.has_value() || set->empty()) {
           // if set is empty, means the target is all other elements
           event_ops.append(
@@ -1688,7 +1746,7 @@ void TouchEventHandler::HandleGlobalBindAndTriggerEvent(TemplateAssembler *tasm,
                   event_name, cur_target, target)));
         } else {
           if (event_option.bubbles_) {
-            for (const auto &target : event_chain) {
+            for (const auto& target : event_chain) {
               event_ops.append(
                   std::move(TouchEventHandler::get_global_bind_operations_f_(
                       event_name, cur_target, target, *set)));
@@ -1707,22 +1765,22 @@ void TouchEventHandler::HandleGlobalBindAndTriggerEvent(TemplateAssembler *tasm,
   StartEventFire(tasm, false, event_id, false);
 }
 
-void TouchEventHandler::StartEventCapture(TemplateAssembler *tasm,
+void TouchEventHandler::StartEventCapture(TemplateAssembler* tasm,
                                           int64_t event_id) {
-  const auto &item = event_queue_.find(event_id);
+  const auto& item = event_queue_.find(event_id);
   if (item == event_queue_.end()) {
     LOGI("TouchEventHandler::StartEventCapture not find" << tasm << " "
                                                          << event_id)
     return;
   }
 
-  EventContext &event_context = item->second;
-  const std::string &event_name = event_context.event_name;
-  const EventOption &event_option = event_context.option;
+  EventContext& event_context = item->second;
+  const std::string& event_name = event_context.event_name;
+  const EventOption& event_option = event_context.option;
   base::InlineVector<std::pair<int64_t, bool>, 2> target_catch_vec;
-  for (const auto &pair : event_context.event_chain_map) {
+  for (const auto& pair : event_context.event_chain_map) {
     int64_t target_sign = pair.first;
-    const ResponseChainVector &event_chain = pair.second;
+    const ResponseChainVector& event_chain = pair.second;
     LOGI("TouchEventHandler::StartEventCapture "
          << tasm << " " << event_id << " " << event_name << " " << target_sign
          << " " << event_chain.size())
@@ -1731,10 +1789,10 @@ void TouchEventHandler::StartEventCapture(TemplateAssembler *tasm,
     }
 
     EventOpsVector event_ops;
-    Element *target = *event_chain.begin();
+    Element* target = *event_chain.begin();
     bool capture = false;
     if (event_option.capture_phase_) {
-      Element *cur_target = nullptr;
+      Element* cur_target = nullptr;
       for (auto iter = event_chain.rbegin(); iter != event_chain.rend();
            ++iter) {
         cur_target = *iter;
@@ -1775,27 +1833,27 @@ void TouchEventHandler::StartEventCapture(TemplateAssembler *tasm,
     target_catch_vec.push_back(std::make_pair(target_sign, capture));
   }
 
-  for (const auto &pair : target_catch_vec) {
+  for (const auto& pair : target_catch_vec) {
     tasm->OnEventCapture(pair.first, pair.second, event_id);
   }
 }
 
-void TouchEventHandler::StartEventBubble(TemplateAssembler *tasm,
+void TouchEventHandler::StartEventBubble(TemplateAssembler* tasm,
                                          int64_t event_id) {
-  const auto &item = event_queue_.find(event_id);
+  const auto& item = event_queue_.find(event_id);
   if (item == event_queue_.end()) {
     LOGI("TouchEventHandler::StartEventBubble not find" << tasm << " "
                                                         << event_id)
     return;
   }
 
-  EventContext &event_context = item->second;
-  const std::string &event_name = event_context.event_name;
-  const EventOption &event_option = event_context.option;
+  EventContext& event_context = item->second;
+  const std::string& event_name = event_context.event_name;
+  const EventOption& event_option = event_context.option;
   base::InlineVector<std::pair<int64_t, bool>, 2> target_catch_vec;
-  for (const auto &pair : event_context.event_chain_map) {
+  for (const auto& pair : event_context.event_chain_map) {
     int64_t target_sign = pair.first;
-    const ResponseChainVector &event_chain = pair.second;
+    const ResponseChainVector& event_chain = pair.second;
     LOGI("TouchEventHandler::StartEventBubble "
          << tasm << " " << event_id << " " << event_name << " " << target_sign
          << " " << event_chain.size())
@@ -1804,10 +1862,10 @@ void TouchEventHandler::StartEventBubble(TemplateAssembler *tasm,
     }
 
     EventOpsVector event_ops;
-    Element *target = *event_chain.begin();
+    Element* target = *event_chain.begin();
     bool bubble = false;
     if (event_option.bubbles_) {
-      for (auto *cur_target : event_chain) {
+      for (auto* cur_target : event_chain) {
         if (cur_target == nullptr) {
           break;
         }
@@ -1849,30 +1907,30 @@ void TouchEventHandler::StartEventBubble(TemplateAssembler *tasm,
     target_catch_vec.push_back(std::make_pair(target_sign, bubble));
   }
 
-  for (const auto &pair : target_catch_vec) {
+  for (const auto& pair : target_catch_vec) {
     tasm->OnEventBubble(pair.first, pair.second, event_id);
   }
 }
 
-void TouchEventHandler::StartEventFire(TemplateAssembler *tasm, bool is_stop,
+void TouchEventHandler::StartEventFire(TemplateAssembler* tasm, bool is_stop,
                                        int64_t event_id, bool is_propagation) {
   LOGI("TouchEventHandler::StartEventFire " << tasm << " " << event_id << " "
                                             << is_stop << " " << is_propagation)
-  const auto &item = event_queue_.find(event_id);
+  const auto& item = event_queue_.find(event_id);
   if (item == event_queue_.end()) {
     LOGI("TouchEventHandler::StartEventFire not find" << tasm << " "
                                                       << event_id)
     return;
   }
 
-  EventContext &event_context = item->second;
-  const std::string &event_name = event_context.event_name;
+  EventContext& event_context = item->second;
+  const std::string& event_name = event_context.event_name;
   if (!is_stop) {
-    for (const auto &pair : event_context.event_ops_map) {
+    for (const auto& pair : event_context.event_ops_map) {
       int64_t target_sign = pair.first;
-      const EventOpsVector &event_ops = pair.second;
+      const EventOpsVector& event_ops = pair.second;
       bool stop_immediate_propagation = false;
-      const EventOperation *stop_propagation_op = nullptr;
+      const EventOperation* stop_propagation_op = nullptr;
       LOGI("TouchEventHandler::StartEventFire "
            << tasm << " " << event_id << " " << event_name << " " << target_sign
            << " " << event_ops.size())
@@ -1887,13 +1945,13 @@ void TouchEventHandler::StartEventFire(TemplateAssembler *tasm, bool is_stop,
         continue;
       }
 
-      for (const auto &op : event_ops) {
+      for (const auto& op : event_ops) {
         bool is_js_event = true;
         // js global event handler is nullptr
         if (op.handler_) {
           is_js_event = op.handler_->is_js_event();
         }
-        const lepus_value &params = event_context.get_event_params(
+        const lepus_value& params = event_context.get_event_params(
             op.target_, op.current_target_, is_js_event);
         if (op.global_event_) {
           SendGlobalEvent(tasm, event_context.event_type,
@@ -1960,8 +2018,8 @@ void TouchEventHandler::StartEventFire(TemplateAssembler *tasm, bool is_stop,
 }
 
 FindEventHandler TouchEventHandler::find_event_f_ =
-    [](const EventMap &event_map,
-       const base::String &event_name) -> EventHandler * {
+    [](const EventMap& event_map,
+       const base::String& event_name) -> EventHandler* {
   auto it = event_map.find(event_name);
   if (it == event_map.end()) {
     return nullptr;
@@ -1969,10 +2027,10 @@ FindEventHandler TouchEventHandler::find_event_f_ =
   return (it->second).get();
 };
 
-lepus::Value TouchEventHandler::StopPropagation(runtime::MTSRuntime *ctx,
-                                                lepus::Value *argv, int argc,
-                                                lepus::Value &eventObj,
-                                                EventResult &magic) {
+lepus::Value TouchEventHandler::StopPropagation(runtime::MTSRuntime* ctx,
+                                                lepus::Value* argv, int argc,
+                                                lepus::Value& eventObj,
+                                                EventResult& magic) {
   // StopPropagation is used to stop the event propagation in the current
   // event handler.
   DCHECK(eventObj.IsTable());
@@ -1980,12 +2038,12 @@ lepus::Value TouchEventHandler::StopPropagation(runtime::MTSRuntime *ctx,
 }
 
 GetEventHandlers TouchEventHandler::get_handlers_f_ =
-    [](Element *cur_target, const base::String &event_name,
-       bool global_bind_event) -> base::InlineVector<EventHandler *, 4> {
-  base::InlineVector<EventHandler *, 4> res;
+    [](Element* cur_target, const base::String& event_name,
+       bool global_bind_event) -> base::InlineVector<EventHandler*, 4> {
+  base::InlineVector<EventHandler*, 4> res;
   if (global_bind_event) {
     // Find the event handler in the global bind event map
-    auto *global_event_handler = TouchEventHandler::find_event_f_(
+    auto* global_event_handler = TouchEventHandler::find_event_f_(
         cur_target->global_bind_event_map(), event_name);
     if (global_event_handler) {
       res.push_back(global_event_handler);
@@ -1996,13 +2054,13 @@ GetEventHandlers TouchEventHandler::get_handlers_f_ =
     // Event Handler will not be called
 
     // Find the event handler in the lepus event map
-    auto *lepus_event_handler = TouchEventHandler::find_event_f_(
+    auto* lepus_event_handler = TouchEventHandler::find_event_f_(
         cur_target->lepus_event_map(), event_name);
     if (lepus_event_handler) {
       res.push_back(lepus_event_handler);
     }
     // Find the event handler in the event map
-    auto *js_event_handler =
+    auto* js_event_handler =
         TouchEventHandler::find_event_f_(cur_target->event_map(), event_name);
     if (js_event_handler) {
       res.push_back(js_event_handler);
@@ -2012,8 +2070,8 @@ GetEventHandlers TouchEventHandler::get_handlers_f_ =
 };
 
 PushGlobalBindOperation TouchEventHandler::push_global_bind_operation_f_ =
-    [](const base::String &event_name, Element *cur_target,
-       Element *target) -> EventOpsVector {
+    [](const base::String& event_name, Element* cur_target,
+       Element* target) -> EventOpsVector {
   auto handlers =
       TouchEventHandler::get_handlers_f_(cur_target, event_name, true);
   EventOpsVector res;
@@ -2028,11 +2086,11 @@ PushGlobalBindOperation TouchEventHandler::push_global_bind_operation_f_ =
 };
 
 GetGlobalBindOperations TouchEventHandler::get_global_bind_operations_f_ =
-    [](const base::String &event_name, Element *cur_target, Element *target,
-       const base::LinearFlatSet<std::string> &global_bind_targets)
+    [](const base::String& event_name, Element* cur_target, Element* target,
+       const base::LinearFlatSet<std::string>& global_bind_targets)
     -> EventOpsVector {
   EventOpsVector res;
-  for (const auto &id_selector : global_bind_targets) {
+  for (const auto& id_selector : global_bind_targets) {
     // if set not empty, means the target should have not empty id,
     // when data_model is null pointer or element id is empty, then not
     // send event

@@ -92,7 +92,7 @@ source_set("lynx_adaptor") {
     public_deps += [ ":lynx_trail_hub_impl_clay" ]
   }
 
-  if (is_win || is_mac || (is_linux && is_headless) ||
+  if (is_win || is_mac || (is_linux && (is_headless || enable_lynx_gtk)) ||
       (is_harmony && is_headless)) {
     sources += [
       "native_view_service_embedder.cc",

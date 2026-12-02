@@ -100,6 +100,32 @@ void RenderEditable::Paint(PaintingContext& context, const FloatPoint& offset) {
       }
     }
 
+#if defined(ENABLE_GTK_HOST)
+    // Capture the exact local translation used below, after caret scrolling,
+    // vertical centering and text alignment have been resolved.
+    gtk_paragraph_paint_offset_ = PaintOffset() + offset_for_caret_visible_ + FloatPoint(x_offset, 0);
+    // Record the same local rectangle used by PaintCaret below. The placeholder
+    // path intentionally does not apply paragraph alignment to its caret.
+    if (text_editing_value.selection().collapsed()) {
+      auto caret_translation = PaintOffset() + offset_for_caret_visible_;
+      if (!(text_editing_value.empty() && need_paint_placeholder_))
+        caret_translation.Move(x_offset, 0);
+      auto painted_caret = caret_rect;
+      // Keep the GTK snapshot in agreement with PaintCaret's existing custom
+      // height policy; do not change the renderer or any other platform.
+      if (caret_height_ && *caret_height_ > 0.f) {
+        painted_caret.SetY(caret_rect.y() +
+                          (caret_rect.height() - *caret_height_) * 0.5f);
+        painted_caret.SetHeight(*caret_height_);
+      }
+      gtk_painted_caret_ = std::make_pair(text_editing_value.selection().extent(),
+          FloatRect(painted_caret.x() + caret_translation.x(),
+                    painted_caret.y() + caret_translation.y(),
+                    painted_caret.width(), painted_caret.height()));
+    } else {
+      gtk_painted_caret_.reset();
+    }
+#endif
     auto paint_content = [this, content_rect, caret_rect, x_offset,
                           show_selection,
                           paint_caret](PaintingContext& clip_context,

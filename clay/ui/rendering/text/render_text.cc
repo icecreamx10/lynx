@@ -123,6 +123,23 @@ void RenderText::Paint(PaintingContext& context, const FloatPoint& offset) {
   }
 }
 
+#if defined(ENABLE_GTK_HOST)
+std::pair<double, double> RenderText::GetParagraphPaintOffset() const {
+  double x_offset = 0;
+  // Not aligned with web behavior in bidirectional text but consistent
+  // with lynx behavior
+  if (text_paint_align_ == TextAlignment::kCenter) {
+    x_offset =
+        std::max(0.0, (ContentWidth() - (paragraph_ ? paragraph_->GetLongestLine() : 0)) / 2);
+  } else if (text_paint_align_ == TextAlignment::kRight) {
+    x_offset = std::max(0.0, ContentWidth() - (paragraph_ ? paragraph_->GetLongestLine() : 0));
+  } else {
+    FML_DCHECK(text_paint_align_ == TextAlignment::kLeft);
+  }
+  return {x_offset, line_spacing_offset_};
+}
+
+#endif
 void RenderText::PaintText(GraphicsContext* graphics_context,
                            const FloatPoint& offset) {
   GraphicsContext::AutoRestore saver(graphics_context, true);
@@ -148,6 +165,11 @@ void RenderText::PaintText(GraphicsContext* graphics_context,
   }
   painter_->SetWidth(ContentWidth());
   painter_->SetHeight(ContentHeight());
+#if defined(ENABLE_GTK_HOST)
+  const auto paragraph_offset = GetParagraphPaintOffset();
+  const double x_offset = paragraph_offset.first;
+  const double y_offset = paragraph_offset.second;
+#else
   double x_offset = 0;
   // Not aligned with web behavior in bidirectional text but consistent
   // with lynx behavior
@@ -159,14 +181,16 @@ void RenderText::PaintText(GraphicsContext* graphics_context,
   } else {
     FML_DCHECK(text_paint_align_ == TextAlignment::kLeft);
   }
+  const double y_offset = line_spacing_offset_;
+#endif
   if (HasColorRasterAnimation()) {
     graphics_context->Canvas()->OnDrawDynamicTextBlobsStart();
-    painter_->Paint(graphics_context, x_offset, line_spacing_offset_);
-    PaintInlineEmojis(graphics_context, x_offset, line_spacing_offset_);
+    painter_->Paint(graphics_context, x_offset, y_offset);
+    PaintInlineEmojis(graphics_context, x_offset, y_offset);
     graphics_context->Canvas()->OnDrawDynamicTextBlobsEnd();
   } else {
-    painter_->Paint(graphics_context, x_offset, line_spacing_offset_);
-    PaintInlineEmojis(graphics_context, x_offset, line_spacing_offset_);
+    painter_->Paint(graphics_context, x_offset, y_offset);
+    PaintInlineEmojis(graphics_context, x_offset, y_offset);
   }
   if (select_end_ != select_start_) {
     PaintSelection(graphics_context);

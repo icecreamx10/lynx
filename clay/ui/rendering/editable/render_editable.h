@@ -59,6 +59,20 @@ class RenderEditable : public RenderBox {
   TextRange GetWordBoundary(size_t offset) {
     return painter_->GetWordBoundary(offset);
   }
+#if defined(ENABLE_GTK_HOST)
+  std::optional<TextRange> GetVisualLineRange(size_t offset, Affinity affinity) {
+    if (!painter_->CanPaint()) return std::nullopt;
+    return painter_->GetLineRangeForPosition(offset, affinity);
+  }
+#endif
+
+#if defined(ENABLE_GTK_HOST)
+  const FloatPoint& GtkParagraphPaintOffset() const { return gtk_paragraph_paint_offset_; }
+  const std::optional<std::pair<int, FloatRect>>& GtkPaintedCaret() const { return gtk_painted_caret_; }
+  std::vector<TextBox> GtkTextBoxes(size_t start, size_t end) {
+    return painter_->GetRectsForRange(start, end);
+  }
+#endif
 
   void SetRoughTextLineHeight(float rough_text_height) {
     rough_text_height_ = rough_text_height;
@@ -168,6 +182,10 @@ class RenderEditable : public RenderBox {
   FloatPoint offset_for_caret_visible_;
   FloatPoint last_offset_for_caret_visible_;
   FloatPoint paint_offset_;
+#if defined(ENABLE_GTK_HOST)
+  FloatPoint gtk_paragraph_paint_offset_;
+  std::optional<std::pair<int, FloatRect>> gtk_painted_caret_;
+#endif
   FloatPoint offset_for_placeholder_visible_;
   FloatPoint last_offset_for_placeholder_visible_;
   bool need_paint_placeholder_ = false;

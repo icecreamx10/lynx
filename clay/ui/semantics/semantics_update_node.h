@@ -6,6 +6,9 @@
 #define CLAY_UI_SEMANTICS_SEMANTICS_UPDATE_NODE_H_
 
 #include <string>
+#if defined(ENABLE_GTK_HOST)
+#include "clay/ui/semantics/gtk_semantics_metadata.h"
+#endif
 #include <unordered_map>
 #include <vector>
 
@@ -19,6 +22,11 @@ struct SemanticsUpdateNode {
   SemanticsUpdateNode(const SemanticsUpdateNode& other) = default;
   ~SemanticsUpdateNode() = default;
 
+#if defined(ENABLE_GTK_HOST)
+  uint64_t gtk_identity = 0;
+  GtkSemanticsMetadata gtk_metadata;
+  GtkSemanticsText gtk_text;
+#endif
   int32_t id;
   int32_t actions;
   int32_t flags;

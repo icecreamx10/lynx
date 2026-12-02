@@ -30,6 +30,16 @@ class SemanticsUpdateBuilder {
                   const Transform& transform,
                   const std::vector<int>& children_in_hittest_order);
 
+#if defined(ENABLE_GTK_HOST)
+  void SetGtkNodeData(int id, uint64_t identity, const GtkSemanticsMetadata& metadata, const GtkSemanticsText& text) {
+    auto it = nodes_.find(id);
+    if (it != nodes_.end()) {
+      it->second.gtk_identity = identity;
+      it->second.gtk_metadata = metadata;
+      it->second.gtk_text = text;
+    }
+  }
+#endif
   const SemanticsUpdateNodes& GetSemanticsNodeUpdates() const { return nodes_; }
 
  private:

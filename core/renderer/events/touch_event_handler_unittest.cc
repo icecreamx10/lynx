@@ -5,11 +5,12 @@
 #define private public
 #define protected public
 
-#include "core/renderer/events/touch_event_handler.h"
-
+#include "base/include/value/array.h"
+#include "core/event/touch_event.h"
 #include "base/include/value/base_value.h"
 #include "core/renderer/dom/vdom/radon/radon_dispatch_option.h"
 #include "core/renderer/events/closure_event_listener.h"
+#include "core/renderer/events/touch_event_handler.h"
 #include "core/renderer/tasm/react/testing/mock_painting_context.h"
 #include "core/runtime/js/runtime_constant.h"
 #include "core/shell/testing/mock_tasm_delegate.h"
@@ -57,6 +58,122 @@ void TouchEventHandlerTest::SetUp() {
 }
 
 void TouchEventHandlerTest::TearDown() {}
+
+namespace {
+lepus::Value ContactParams(int tag, int64_t identifier, float x, float y) {
+  auto point = lepus::CArray::Create();
+  point->push_back(lepus::Value(identifier));
+  for (float coordinate : {x, y, x, y, x, y})
+    point->push_back(lepus::Value(coordinate));
+  auto points = lepus::CArray::Create();
+  points->push_back(lepus::Value(point));
+  auto params = lepus::Dictionary::Create();
+  params->SetValue(std::to_string(tag), lepus::Value(points));
+  return lepus::Value(params);
+}
+}  // namespace
+
+TEST_F(TouchEventHandlerTest, ContactLifetimeWithoutPhaseListeners) {
+  auto element = tasm_->page_proxy()->element_manager()->CreateFiberElement(
+      base::String("view"));
+  element->MarkAttached();
+  auto config = std::make_shared<PageConfig>();
+  config->SetEnableEventHandleRefactor(false);
+  tasm_->page_proxy()->element_manager()->SetConfig(config);
+  for (int64_t identifier : {17, 29}) {
+    EventInfo start(ContactParams(element->impl_id(), identifier, 25, 40));
+    touch_event_handler_->HandleTouchEvent(tasm_.get(), "page", "touchstart",
+                                           start);
+  }
+  ASSERT_EQ(touch_event_handler_->current_touches_.Array()->size(), 2U);
+  EventInfo move(ContactParams(element->impl_id(), 17, 70, 90));
+  touch_event_handler_->HandleTouchEvent(tasm_.get(), "page", "touchmove",
+                                         move);
+  EXPECT_EQ(touch_event_handler_->current_touches_.Array()
+                ->get(0)
+                .Table()
+                ->GetValue("pageX")
+                .Number(),
+            70);
+  for (int64_t identifier : {17, 29}) {
+    EventInfo end(ContactParams(element->impl_id(), identifier, 70, 90));
+    touch_event_handler_->HandleTouchEvent(tasm_.get(), "page", "touchend",
+                                           end);
+  }
+  EXPECT_EQ(touch_event_handler_->current_touches_.Array()->size(), 0U);
+}
+
+TEST_F(TouchEventHandlerTest,
+       PartialCancelWithoutListenersPreservesRemainingContact) {
+  auto element = tasm_->page_proxy()->element_manager()->CreateFiberElement(
+      base::String("view"));
+  element->MarkAttached();
+  auto config = std::make_shared<PageConfig>();
+  config->SetEnableEventHandleRefactor(false);
+  tasm_->page_proxy()->element_manager()->SetConfig(config);
+  for (int64_t identifier : {17, 29}) {
+    EventInfo start(ContactParams(element->impl_id(), identifier, 25, 40));
+    touch_event_handler_->HandleTouchEvent(tasm_.get(), "page", "touchstart",
+                                           start);
+  }
+  EventInfo cancel(ContactParams(element->impl_id(), 17, 25, 40));
+  auto detail = touch_event_handler_
+                    ->GetTouchEventParam("touchcancel", element.get(),
+                                         element.get(), cancel, true)
+                    .Table();
+  auto changed = detail->GetValue("changedTouches").Array();
+  ASSERT_EQ(changed->size(), 1U);
+  EXPECT_EQ(changed->get(0).Table()->GetValue("identifier").Number(), 17);
+  auto remaining = detail->GetValue("touches").Array();
+  ASSERT_EQ(remaining->size(), 1U);
+  EXPECT_EQ(remaining->get(0).Table()->GetValue("identifier").Number(), 29);
+  touch_event_handler_->HandleTouchEvent(tasm_.get(), "page", "touchcancel",
+                                         cancel);
+  ASSERT_EQ(touch_event_handler_->current_touches_.Array()->size(), 1U);
+  EventInfo move(ContactParams(element->impl_id(), 29, 70, 90));
+  touch_event_handler_->HandleTouchEvent(tasm_.get(), "page", "touchmove",
+                                         move);
+  EXPECT_EQ(touch_event_handler_->current_touches_.Array()->size(), 1U);
+  EventInfo end(ContactParams(element->impl_id(), 29, 70, 90));
+  touch_event_handler_->HandleTouchEvent(tasm_.get(), "page", "touchend", end);
+  EXPECT_EQ(touch_event_handler_->current_touches_.Array()->size(), 0U);
+}
+
+TEST_F(TouchEventHandlerTest, ReplacementTemplateGetsFreshContactState) {
+  auto element = tasm_->page_proxy()->element_manager()->CreateFiberElement(
+      base::String("view"));
+  EventInfo first(ContactParams(element->impl_id(), 17, 25, 40));
+  (void)touch_event_handler_->GetTouchEventParam("touchstart", element.get(),
+                                                 element.get(), first, true);
+  auto retained = std::make_shared<event::TouchEventState>();
+  retained->current_touches =
+      lepus::Value::Clone(touch_event_handler_->current_touches_);
+  retained->long_press_consumed = true;
+  touch_event_handler_->touch_state_ = retained;
+  touch_event_handler_->long_press_consumed_ = true;
+  touch_event_handler_->ResetInputStateForTemplate();
+  EXPECT_EQ(touch_event_handler_->current_touches_.Array()->size(), 0U);
+  EXPECT_FALSE(touch_event_handler_->touch_state_);
+  EXPECT_FALSE(touch_event_handler_->long_press_consumed_);
+  EXPECT_EQ(retained->current_touches.Array()->size(), 1U);
+  EventInfo next(ContactParams(element->impl_id(), 29, 70, 90));
+  auto params = touch_event_handler_->GetTouchEventParam(
+      "touchstart", element.get(), element.get(), next, true);
+  auto contacts = params.Table()->GetValue("touches").Array();
+  ASSERT_EQ(contacts->size(), 1U);
+  EXPECT_EQ(contacts->get(0).Table()->GetValue("identifier").Number(), 29);
+}
+
+TEST_F(TouchEventHandlerTest, NonzeroContactProvidesDetailCoordinates) {
+  auto element = tasm_->page_proxy()->element_manager()->CreateFiberElement(
+      base::String("view"));
+  EventInfo info(ContactParams(element->impl_id(), 17, 25, 40));
+  auto value = touch_event_handler_->GetTouchEventParam(
+      "touchstart", element.get(), element.get(), info, true);
+  auto detail = value.Table()->GetValue("detail").Table();
+  EXPECT_EQ(detail->GetValue("x").Number(), 25);
+  EXPECT_EQ(detail->GetValue("y").Number(), 40);
+}
 
 TEST_F(TouchEventHandlerTest, TestGetCustomEventParamName) {
   EventOption option = {.bubbles_ = false,

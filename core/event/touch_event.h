@@ -5,6 +5,7 @@
 #ifndef CORE_EVENT_TOUCH_EVENT_H_
 #define CORE_EVENT_TOUCH_EVENT_H_
 
+#include <memory>
 #include <string>
 
 #include "core/event/event.h"
@@ -19,6 +20,15 @@
 
 namespace lynx {
 namespace event {
+
+// A host can dispatch several engines on one UI thread. Keep their
+// contacts and consumed-long-press state separate. Events retain this state
+// when an event value outlives its originating renderer handler.
+struct TouchEventState {
+  TouchEventState();
+  lepus::Value current_touches;
+  bool long_press_consumed = false;
+};
 
 class TouchEvent : public Event {
  public:
@@ -45,8 +55,11 @@ class TouchEvent : public Event {
   bool HandleEventConflictAndParam() override;
 
   lepus::Value& GetCurrentTouches();
+  void SetTouchState(std::shared_ptr<TouchEventState> state) { touch_state_ = state; }
+  void SetLongPressConsumed(bool consumed);
 
  private:
+  std::shared_ptr<TouchEventState> touch_state_;
   float x_;
   float y_;
   float page_x_;

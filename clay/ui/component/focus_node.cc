@@ -5,6 +5,10 @@
 #include "clay/ui/component/focus_node.h"
 
 #include "clay/fml/logging.h"
+#if defined(ENABLE_GTK_HOST)
+#include "clay/ui/component/base_view.h"
+#include "clay/ui/component/editable/editable_view.h"
+#endif
 
 namespace clay {
 
@@ -114,8 +118,26 @@ int FocusNode::GetFocusIndex(Axis axis) const {
   }
 }
 
+#if defined(ENABLE_GTK_HOST)
+bool FocusNode::CanAcceptGtkFocusTraversal() const {
+  const auto* view = static_cast<const BaseView*>(this);
+  if (!view->attach_to_tree() || view->ShouldIgnoreFocus() ||
+      GetFocusBehavior() == FocusBehavior::kSkip) return false;
+  if (view->Is<EditableView>() &&
+      static_cast<RenderEditable*>(view->render_object())->Disabled()) return false;
+  for (auto* ancestor = view; ancestor; ancestor = ancestor->Parent()) {
+    if (!ancestor->Visible()) return false;
+  }
+  return true;
+}
+#endif
+
 bool FocusNode::CanAcceptFocusOnAxis(Axis axis) const {
+#if defined(ENABLE_GTK_HOST)
+  if (!CanAcceptGtkFocusTraversal()) return false;
+#else
   // TODO(yulitao): Skip invisible nodes.
+#endif
   switch (axis) {
     case Axis::kX:
       return focus_index_.x() >= 0;

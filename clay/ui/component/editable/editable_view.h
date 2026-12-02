@@ -61,6 +61,13 @@ class EditableView : public WithTypeInfo<EditableView, BaseView>,
 
   friend class TextEditingHistoryState;
 
+#if defined(ENABLE_GTK_HOST) && defined(ENABLE_ACCESSIBILITY)
+  GtkSemanticsText GetGtkSemanticsText() override;
+  uint64_t GtkTextRevision() const override { return clipboard_revision_; }
+  bool ApplyGtkTextEdits(uint64_t revision, const std::vector<GtkSemanticsTextEdit>& edits) override;
+  bool ApplyGtkTextSelection(uint64_t revision, int base, int extent) override;
+#endif
+
   int GetCallbackId() override { return callback_id_; }
 
   bool IsLayoutRootCandidate() const override { return layout_root_candidate_; }
@@ -204,6 +211,17 @@ class EditableView : public WithTypeInfo<EditableView, BaseView>,
 
   std::string input_filter_pattern_;
   bool editing_ = false;
+#if defined(ENABLE_GTK_HOST)
+  // Source state changes invalidate text indices and pending clipboard reads.
+  uint64_t clipboard_revision_ = 0;
+  // Starting a read supersedes older reads without changing exported text.
+  uint64_t clipboard_request_generation_ = 0;
+#if defined(ENABLE_ACCESSIBILITY)
+  std::optional<GtkSemanticsText::Change> gtk_semantic_text_change_;
+  FloatPoint gtk_semantic_paint_offset_;
+  std::optional<std::pair<int, FloatRect>> gtk_semantic_painted_caret_;
+#endif
+#endif
   std::unique_ptr<txt::Paragraph> paragraph_;
   TextStyle text_style_;
   std::u16string pre_text_value_;
@@ -226,6 +244,9 @@ class EditableView : public WithTypeInfo<EditableView, BaseView>,
   void DoBackspace();
   void DoDelete();
   void MoveCaret(KeyCode keycode);
+#if defined(ENABLE_GTK_HOST)
+  void MoveCaretToBoundary(bool end, bool extend, bool document);
+#endif
 
   void ToggleCaret();
   void TwinkleCaretPeriodically();
@@ -345,11 +366,18 @@ class TextEditingHistoryState {
   explicit TextEditingHistoryState(EditableView* editable_view);
   void Undo();
   void Redo();
+#if defined(ENABLE_GTK_HOST)
+  void Commit();
+  bool Restoring() const { return restoring_; }
+#endif
   // Note(wangchen): If there is a lot of text it may cause memory bloat
   void Push();
   std::unique_ptr<fml::Timer> ThrottledPush();
 
  private:
+#if defined(ENABLE_GTK_HOST)
+  bool restoring_ = false;
+#endif
   void Update(std::optional<TextEditingValue> new_value);
   UndoStack stack_;
   std::unique_ptr<fml::Timer> throttle_timer_;

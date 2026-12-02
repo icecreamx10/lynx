@@ -3,6 +3,9 @@
 // LICENSE file in the root directory of this source tree.
 
 #include "clay/ui/component/editable/editable_view.h"
+#if defined(ENABLE_GTK_HOST) && defined(ENABLE_ACCESSIBILITY)
+#include "clay/ui/semantics/gtk_committed_text.h"
+#endif
 
 #include <algorithm>
 #include <cstdint>
@@ -11,6 +14,7 @@
 #include <optional>
 #include <regex>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -274,9 +278,17 @@ void EditableView::OnLayout(LayoutContext* context) {
     // Layout placeholder
     TextStyle temp_style = text_style_;
     temp_style.strut_enabled = std::nullopt;
-#if defined(CLAY_ENABLE_TTTEXT) && (defined(OS_WIN) || defined(OS_MAC))
+#if defined(CLAY_ENABLE_TTTEXT) && \
+    (defined(OS_WIN) || defined(OS_MAC) || defined(ENABLE_GTK_HOST))
+#if defined(ENABLE_GTK_HOST)
+    // An unset placeholder size inherits the current authored input font,
+    // including later public host font-scale updates.
+    temp_style.font_size = placeholder_font_size_.value_or(
+        text_style_.font_size.value_or(GetDefaultFontSize()));
+#else
     temp_style.font_size =
         placeholder_font_size_.value_or(GetDefaultFontSize());
+#endif
     temp_style.text_color =
         placeholder_color_.value_or(Color(kDefaultPlaceholderColor));
     temp_style.font_weight =
@@ -307,7 +319,8 @@ void EditableView::OnLayout(LayoutContext* context) {
   } else {
     // Layout content
     TextStyle temp_style = text_style_;
-#if defined(CLAY_ENABLE_TTTEXT) && (defined(OS_WIN) || defined(OS_MAC))
+#if defined(CLAY_ENABLE_TTTEXT) && \
+    (defined(OS_WIN) || defined(OS_MAC) || defined(ENABLE_GTK_HOST))
     float line_height = *temp_style.font_size *
                         text_style_.line_height.value_or(kDefaultLineHeight);
     if (text_style_.strut_enabled.value_or(false) &&
@@ -602,16 +615,35 @@ void EditableView::RelayoutWhenSetFontFamily(const std::string& font_family) {
 }
 
 void EditableView::UpdateCaretPosition() {
+#if defined(ENABLE_GTK_HOST)
+  // Use the painted caret, including vertical centering and the offset that
+  // keeps scrolled text visible. Paragraph-local coordinates put IME popups
+  // over the text instead of below the displayed caret.
+  auto caret_rect = GetRenderEditable()->ComputeCaretRectRelativeToCanvas();
+  auto point = AbsoluteLocationWithScroll();
+  text_input_controller_->UpdateCaretPosition(
+      point.x() + caret_rect.x(), point.y() + caret_rect.y(), caret_rect.width(),
+      caret_rect.height());
+#else
   auto point = AbsoluteLocationWithScroll();
   auto caret_rect = GetRenderEditable()->ComputeCaretRect();
   text_input_controller_->UpdateCaretPosition(
       point.x() + caret_rect.x() + ContentInsetLeft(),
       point.y() + caret_rect.y() + ContentInsetTop(), caret_rect.width(),
       caret_rect.height());
+#endif
 }
 
 void EditableView::OnValueChanged(const TextEditingValue& value,
                                   const TextEditingController*) {
+#if defined(ENABLE_GTK_HOST)
+  ++clipboard_revision_;
+#if defined(ENABLE_ACCESSIBILITY)
+  gtk_semantic_text_change_.reset();
+  MarkRebuildSemanticsTree();
+  page_view()->RequestNewFrameForSemantics();
+#endif
+#endif
   TwinkleCaretPeriodically();
   if (!value.composing()) {
     UpdateRemoteStateIfNeeded(value);
@@ -621,6 +653,13 @@ void EditableView::OnValueChanged(const TextEditingValue& value,
 
 void EditableView::OnSelectionChanged(const TextEditingValue& value,
                                       const TextEditingController*) {
+#if defined(ENABLE_GTK_HOST)
+  ++clipboard_revision_;
+#if defined(ENABLE_ACCESSIBILITY)
+  MarkRebuildSemanticsTree();
+  page_view()->RequestNewFrameForSemantics();
+#endif
+#endif
   TwinkleCaretPeriodically();
   UpdateCaretPosition();
   page_view()->SendEvent(callback_id_, event_attr::kEventSelectionChange,
@@ -651,7 +690,40 @@ void EditableView::OnCommitText(std::string text) {
   }
   text_editing_value.AddText(text);
   FilterInputIfNeeded(&text_editing_value);
+#if defined(ENABLE_GTK_HOST) && defined(ENABLE_ACCESSIBILITY)
+  std::optional<GtkSemanticsText::Change> change;
+  const auto& previous = GetTextEditingValue();
+  const auto& before = previous.GetU16Text();
+  const auto& after = text_editing_value.GetU16Text();
+  const auto start = static_cast<size_t>(previous.selection().start());
+  const auto old_end = static_cast<size_t>(previous.selection().end());
+  auto boundary = [](std::u16string_view value, size_t offset) {
+    return offset <= value.size() &&
+        !(offset > 0 && offset < value.size() &&
+          value[offset - 1] >= 0xd800 && value[offset - 1] <= 0xdbff &&
+          value[offset] >= 0xdc00 && value[offset] <= 0xdfff);
+  };
+  // The selection supplies the real replacement range; never infer an edit by
+  // diffing equal password bullets. Filters that change its surrounding text,
+  // composition and coalesced edits deliberately use full snapshot fallback.
+  if (!previous.composing() && !text_editing_value.composing() && before != after &&
+      previous.selection().start() >= 0 && previous.selection().end() >= 0 &&
+      start <= old_end && old_end <= before.size() &&
+      after.size() >= start + (before.size() - old_end)) {
+    const auto new_end = after.size() - (before.size() - old_end);
+    if (boundary(before, start) && boundary(before, old_end) &&
+        boundary(after, start) && boundary(after, new_end) &&
+        std::u16string_view(before).substr(0, start) == std::u16string_view(after).substr(0, start) &&
+        std::u16string_view(before).substr(old_end) == std::u16string_view(after).substr(new_end)) {
+      change = GtkSemanticsText::Change{clipboard_revision_, 0, start, old_end, new_end};
+    }
+  }
+#endif
   SetTextEditingValue(text_editing_value);
+#if defined(ENABLE_GTK_HOST) && defined(ENABLE_ACCESSIBILITY)
+  if (change) change->after_revision = clipboard_revision_;
+  gtk_semantic_text_change_ = change;
+#endif
   MarkNeedsLayout();
 }
 
@@ -737,6 +809,15 @@ bool EditableView::OnKeyEventInternal(const KeyEvent* key_event) {
   if (!editing_ && keycode != KeyCode::kSelect && keycode != KeyCode::kEnter) {
     return false;
   }
+#if defined(ENABLE_GTK_HOST)
+  if (keycode == KeyCode::kHome || keycode == KeyCode::kEnd) {
+    if (is_down || is_repeat)
+      MoveCaretToBoundary(keycode == KeyCode::kEnd,
+                          (hot_key_tag_ & kTagShift) != 0,
+                          (hot_key_tag_ & kTagControl) != 0);
+    return true;
+  }
+#endif
 
   if (ApplyHotKey(key_event)) {
     return true;
@@ -821,7 +902,7 @@ bool EditableView::OnKeyEventInternal(const KeyEvent* key_event) {
     }
     default: {
 #if defined(OS_ANDROID) || defined(OS_IOS) || \
-    (defined(OS_HARMONY) && !defined(ENABLE_HEADLESS))
+    (defined(OS_HARMONY) && !(defined(ENABLE_HEADLESS) || defined(ENABLE_GTK_HOST)))
       // In case a keyboard is used on a mobile system.
       if (!key_event->GetCharacter().empty()) {
         // Treat as unicode character.
@@ -925,6 +1006,37 @@ void EditableView::MoveCaret(KeyCode keycode) {
     GetRenderEditable()->MoveCaretUpDown(VerticalDirection::kDown);
   }
 }
+
+#if defined(ENABLE_GTK_HOST)
+void EditableView::MoveCaretToBoundary(bool end, bool extend, bool document) {
+  auto value = GetTextEditingValue();
+  if (value.composing()) return;  // The IM context owns its preedit caret.
+  const auto& text = value.GetU16Text();
+  size_t offset = std::min(value.selection().extent(), text.size());
+  TextRange boundary(0, text.size());
+  if (is_multiline_ && !document) {
+    auto visual = GetRenderEditable()->GetVisualLineRange(
+        offset, value.SelectionAffinity());
+    if (visual && offset >= visual->start() && offset <= visual->end()) {
+      boundary = *visual;
+    } else {
+      // Layout can be pending after an edit; use the hard line until painted.
+      auto previous = offset ? text.rfind(u'\n', offset - 1) : std::u16string::npos;
+      auto next = text.find(u'\n', offset);
+      size_t start = previous == std::u16string::npos ? 0 : previous + 1;
+      size_t finish = next == std::u16string::npos ? text.size() : next;
+      if (finish > start && text[finish - 1] == u'\r') --finish;
+      boundary = TextRange(start, finish);
+    }
+  }
+  size_t destination = std::min(end ? boundary.end() : boundary.start(), text.size());
+  value.SetSelection(TextRange(extend ? value.selection().base() : destination,
+                               destination));
+  value.SetSelectionAffinity(end ? Affinity::kUpstream : Affinity::kDownstream);
+  SetTextEditingValue(value);
+  GetRenderEditable()->MarkNeedsPaint();
+}
+#endif
 
 void EditableView::OnDeleteSurroundingText(int before_length,
                                            int after_length) {
@@ -1038,8 +1150,27 @@ void EditableView::SetDisabled(bool disabled) {
     return;
   }
 
+#if defined(ENABLE_GTK_HOST)
+  ++clipboard_revision_;
+#endif
   disabled_ = disabled;
   GetRenderEditable()->SetDisabled(disabled);
+#if defined(ENABLE_GTK_HOST)
+  if (disabled_ && page_view()) {
+    auto* leaf = page_view()->GetFocusManager()->GetLeafFocusedNode();
+    for (auto* ancestor = static_cast<BaseView*>(leaf); ancestor;
+         ancestor = ancestor->Parent()) {
+      if (ancestor == this) {
+        leaf->ClearFocus();
+        break;
+      }
+    }
+  }
+#endif
+#if defined(ENABLE_GTK_HOST) && defined(ENABLE_ACCESSIBILITY)
+  MarkRebuildSemanticsTree();
+  page_view()->RequestNewFrameForSemantics();
+#endif
   page_view()->StopInput(this);
 }
 
@@ -1061,7 +1192,11 @@ void EditableView::BeginEditing() {
   RequestFocus();
   TwinkleCaretPeriodically();
   text_input_controller_->SetClient(callback_id_, keyboard_action_,
+#if defined(ENABLE_GTK_HOST)
+                                    keyboard_input_type_);
+#else
                                     KeyboardInputType::kClassText);
+#endif
   text_input_controller_->SetEditableTransform(ToGlobalTransform());
   text_input_controller_->SetEditingState(GetTextEditingValue());
   text_input_controller_->Show();
@@ -1071,6 +1206,10 @@ void EditableView::BeginEditing() {
 
 void EditableView::QuitEditing() {
   FML_DCHECK(editing_);
+#if defined(ENABLE_GTK_HOST)
+  // Reset GTK preedit while its client can still restore the editing model.
+  text_input_controller_->Hide();
+#endif
   editing_ = false;
   hot_key_tag_ = 0;
   page_view()->StopInput(this);
@@ -1086,7 +1225,9 @@ void EditableView::QuitEditing() {
     caret_timer_.reset();
     GetRenderEditable()->SetCaretDisplay(false);
   }
+#if !defined(ENABLE_GTK_HOST)
   text_input_controller_->Hide();
+#endif
   text_input_controller_->ClearClient();
 }
 
@@ -1115,6 +1256,13 @@ void EditableView::RequestKeyboard() {
 }
 
 void EditableView::FocusHasChanged(bool focused, bool is_leaf) {
+#if defined(ENABLE_GTK_HOST)
+  ++clipboard_revision_;
+#if defined(ENABLE_ACCESSIBILITY)
+  MarkRebuildSemanticsTree();
+  page_view()->RequestNewFrameForSemantics();
+#endif
+#endif
   if (focused && !editing_) {
     BeginEditingIfNeeded();
   }
@@ -1213,9 +1361,11 @@ void EditableView::SetFontColor(const Color& color) {
 void EditableView::SetFontSize(float font_size) {
   if (text_style_.font_size != font_size) {
     text_style_.font_size = font_size;
+#if !defined(ENABLE_GTK_HOST)
     if (!placeholder_font_size_.has_value()) {
       placeholder_font_size_ = font_size;
     }
+#endif
     text_style_.strut_font_size = font_size;
     MarkNeedsLayout();
   }
@@ -1263,6 +1413,15 @@ void EditableView::SetLineSpacing(float line_spacing) {
 }
 
 void EditableView::SetReadOnly(bool read_only) {
+#if defined(ENABLE_GTK_HOST)
+  if (readonly_ != read_only) {
+    ++clipboard_revision_;
+#if defined(ENABLE_ACCESSIBILITY)
+    MarkRebuildSemanticsTree();
+    page_view()->RequestNewFrameForSemantics();
+#endif
+  }
+#endif
   if (editing_) {
     QuitEditing();
   }
@@ -1339,6 +1498,12 @@ bool EditableView::ApplyHotKey(const KeyEvent* key_event) {
   }
   if (!is_up) {
     // Only handle second hot key down and repeat.
+#if defined(ENABLE_GTK_HOST)
+    if (hot_key_tag_ == (kTagControl | kTagShift) && key_code == KeyCode::kKeyZ) {
+      text_editing_history_state_->Redo();
+      return true;
+    }
+#endif
     if (hot_key_tag_ == kTagCommand) {
       HandleCommandHotKey(key_code);
     } else if (hot_key_tag_ == kTagControl) {
@@ -1382,7 +1547,7 @@ void EditableView::HandleCommandHotKey(LogicalKeyboardKey key_code) {
 }
 
 void EditableView::HandleCtrlHotKey(LogicalKeyboardKey key_code) {
-#if defined(WIN32) || defined(ENABLE_HEADLESS)
+#if defined(WIN32) || (defined(ENABLE_HEADLESS) || defined(ENABLE_GTK_HOST))
   HandleWinCtrlAndMacCommandHotKey(key_code);
 #endif
 }
@@ -1393,7 +1558,20 @@ void EditableView::HandleWinCtrlAndMacCommandHotKey(
   switch (key_code) {
     case KeyCode::kKeyV: {
       // Paste from clipboard.
-#if defined(OS_WIN) || defined(OS_MAC) || defined(ENABLE_HEADLESS)
+#if defined(ENABLE_GTK_HOST)
+      const auto revision = clipboard_revision_;
+      const auto request = ++clipboard_request_generation_;
+      page_view()->GetClipboardDataAsync(
+          [weak = GetWeakPtr(), revision, request](std::u16string data) {
+            if (!weak) return;
+            auto* self = static_cast<EditableView*>(weak.get());
+            if (self->clipboard_revision_ != revision ||
+                self->clipboard_request_generation_ != request || !self->editing_ ||
+                self->disabled_ || self->readonly_ || !self->IsFocused() ||
+                data.empty()) return;
+            self->OnCommitText(lynx::base::U16StringToU8(data));
+          });
+#elif defined(OS_WIN) || defined(OS_MAC) || defined(ENABLE_HEADLESS)
       auto clip_board_data = page_view()->GetClipboardData();
       OnCommitText(lynx::base::U16StringToU8(clip_board_data));
 #endif
@@ -1401,13 +1579,18 @@ void EditableView::HandleWinCtrlAndMacCommandHotKey(
     }
     case KeyCode::kKeyC:
     case KeyCode::kKeyX: {
+#if defined(ENABLE_GTK_HOST)
+      // Match native GTK password fields: neither export a password selection
+      // nor delete it as a side effect of a refused cut.
+      if (keyboard_input_type_ == KeyboardInputType::kPassword) break;
+#endif
       // Copy to clipboard.
       std::u16string selected = u"";
       const auto& selection = text_editing_value.selection();
       if (!selection.collapsed()) {
         selected = text_editing_value.GetU16Text().substr(
             selection.start(), selection.end() - selection.start());
-#if defined(OS_WIN) || defined(OS_MAC) || defined(ENABLE_HEADLESS)
+#if defined(OS_WIN) || defined(OS_MAC) || (defined(ENABLE_HEADLESS) || defined(ENABLE_GTK_HOST))
         page_view()->SetClipboardData(selected);
 #endif
         if (key_code == KeyCode::kKeyX) {
@@ -1423,6 +1606,11 @@ void EditableView::HandleWinCtrlAndMacCommandHotKey(
       SetTextEditingValue(text_editing_value);
       break;
     }
+#if defined(ENABLE_GTK_HOST)
+    case KeyCode::kKeyY:
+      text_editing_history_state_->Redo();
+      break;
+#endif
     case KeyCode::kKeyZ: {
       // Revoke.
       // SetRawContent(revoke_cache_, true);
@@ -1572,7 +1760,11 @@ void EditableView::SetTextEditingValue(const TextEditingValue& value,
   }
   text_editing_controller_->SetValue(value, trigger_input_event,
                                      need_update_remote);
-  if (text_editing_history_state_ && text_changed) {
+  if (text_editing_history_state_ && text_changed
+#if defined(ENABLE_GTK_HOST)
+      && !text_editing_history_state_->Restoring()
+#endif
+      ) {
     text_editing_history_state_->Push();
   }
   UpdateCursorPositionIfNeeded(value.selection());
@@ -1671,7 +1863,167 @@ bool EditableView::MatchNGAttrSettings(KeywordID attr) {
   return false;
 }
 
+#if defined(ENABLE_GTK_HOST) && defined(ENABLE_ACCESSIBILITY)
+bool EditableView::ApplyGtkTextEdits(uint64_t revision, const std::vector<GtkSemanticsTextEdit>& edits) {
+  if (disabled_ || readonly_ || revision != clipboard_revision_ || GetTextEditingValue().composing()) return false;
+  auto proposed = GetTextEditingValue().GetU16Text();
+  if (proposed.size() > static_cast<size_t>(std::numeric_limits<int>::max())) return false;
+  int base = GetTextEditingValue().selection().base();
+  int extent = GetTextEditingValue().selection().extent();
+  auto boundary = [](const std::u16string& text, int offset) {
+    return offset >= 0 && static_cast<size_t>(offset) <= text.size() &&
+        (offset == 0 || offset == text.size() ||
+         !(text[offset] >= 0xdc00 && text[offset] <= 0xdfff && text[offset-1] >= 0xd800 && text[offset-1] <= 0xdbff));
+  };
+  for (const auto& edit : edits) {
+    if (edit.selection) {
+      if (!edit.text.empty() || !boundary(proposed, edit.start) || !boundary(proposed, edit.end)) return false;
+      base = edit.start;
+      extent = edit.end;
+      continue;
+    }
+    if (edit.start > edit.end || !boundary(proposed, edit.start) || !boundary(proposed, edit.end) ||
+        edit.text.size() > static_cast<size_t>(std::numeric_limits<int>::max()) -
+            (proposed.size() - (edit.end - edit.start))) return false;
+    // Match GtkText's public programmatic buffer edits: deletion shifts or
+    // clamps existing endpoints; insertion shifts only endpoints after its
+    // position, never an endpoint exactly at the insertion boundary.
+    auto adjust = [&](int position) {
+      if (position > edit.start)
+        position -= std::min(position, edit.end) - edit.start;
+      if (position > edit.start) position += edit.text.size();
+      return position;
+    };
+    base = adjust(base);
+    extent = adjust(extent);
+    proposed.replace(edit.start, edit.end-edit.start, edit.text);
+  }
+  RequestFocus();
+  text_editing_history_state_->Commit();
+  // Reuse the same filtering, input event, remote IME and undo-history path as
+  // ordinary editing. No intermediate delete is committed for set_text.
+  UpdateEditingState(lynx::base::U16StringToU8(proposed),
+                     TextSelection(base, extent, Affinity::kDownstream),
+                     TextRange(0), Affinity::kDownstream);
+  text_editing_history_state_->Commit();
+  return true;
+}
+
+bool EditableView::ApplyGtkTextSelection(uint64_t revision, int base, int extent) {
+  const auto& value = GetTextEditingValue();
+  if (disabled_ || revision != clipboard_revision_ || value.composing() ||
+      base < 0 || extent < 0 || base > value.GetU16Length() || extent > value.GetU16Length()) return false;
+  const auto& text = value.GetU16Text();
+  auto boundary = [&](int offset) {
+    return offset == 0 || offset == text.size() ||
+        !(text[offset] >= 0xdc00 && text[offset] <= 0xdfff && text[offset-1] >= 0xd800 && text[offset-1] <= 0xdbff);
+  };
+  if (!boundary(base) || !boundary(extent)) return false;
+  auto update = value;
+  RequestFocus();
+  // Focus/IME callbacks must not move validated indices onto different source
+  // text. Compare the actual UI value, including passwords, never its mask.
+  if (disabled_ || GetTextEditingValue().composing() ||
+      GetTextEditingValue().GetU16Text() != update.GetU16Text()) return false;
+  update.SetSelection(TextRange(base, extent));
+  SetTextEditingValue(update);
+  MarkNeedsLayout();
+  const auto& current = GetTextEditingValue();
+  return current.GetU16Text() == update.GetU16Text() && !current.composing() &&
+      current.selection().base() == base && current.selection().extent() == extent;
+}
+
+GtkSemanticsText EditableView::GetGtkSemanticsText() {
+  GtkSemanticsText result;
+  result.valid = true;
+  result.input = true;
+  result.password = keyboard_input_type_ == KeyboardInputType::kPassword;
+  result.read_only = readonly_;
+  result.multiline = IsMultiline();
+  result.revision = clipboard_revision_;
+  const auto& value = GetTextEditingValue();
+  if (!value.composing()) result.change = gtk_semantic_text_change_;
+  // Never copy the actual password into an owned/native snapshot. Match the
+  // bullet-per-UTF16-unit paragraph actually painted by BuildTextSpan.
+  const auto& actual = value.GetU16Text();
+  const auto composing = value.composing_range();
+  const auto projection = GtkCommittedText::Create(actual,
+      value.composing() ? composing.start() : 0,
+      value.composing() ? composing.end() : 0);
+  if (!projection) return {};
+  // Mask before constructing any owned content, including its temporary form.
+  const auto visible = result.password ? std::u16string(actual.size(), u'•') : actual;
+  result.content = projection->Content(visible);
+  result.selection_base = projection->Selection(value.selection().base());
+  result.selection_extent = projection->Selection(value.selection().extent());
+  auto* paragraph = GetParagraph();
+  auto* render = GetRenderEditable();
+  if (!paragraph || !render) return result;
+  const auto offset = render->GtkParagraphPaintOffset();
+  const auto& caret = render->GtkPaintedCaret();
+  if (caret && caret->first >= 0 &&
+      caret->first == value.selection().extent() &&
+      value.selection().base() == value.selection().extent() &&
+      static_cast<size_t>(caret->first) <= visible.size() &&
+      (projection->Map(caret->first) == result.content.size() ||
+       result.content[projection->Map(caret->first)] == u'\n')) {
+    const auto& rect = caret->second;
+    const auto position = projection->Map(caret->first);
+    result.caret = GtkSemanticsText::Box{position, position,
+        rect.x(), rect.y(), rect.width(), rect.height()};
+  }
+  for (const auto& line : paragraph->GetLineMetrics()) {
+    auto end = std::min(line.end_index, visible.size());
+    if (line.hard_break && end < visible.size() && visible[end] == u'\n') ++end;
+    const auto start = projection->Map(line.start_index);
+    end = projection->Map(end);
+    if (start < end) result.lines.push_back({start, end});
+  }
+  auto clusters = paragraph->GetShapingClusters();
+  if (clusters.empty()) {
+    for (size_t start = 0; start < visible.size();) {
+      size_t end = start + 1;
+      if (visible[start] >= 0xd800 && visible[start] <= 0xdbff &&
+          end < visible.size() && visible[end] >= 0xdc00 && visible[end] <= 0xdfff) ++end;
+      clusters.emplace_back(start, end);
+      start = end;
+    }
+  }
+  for (const auto& range : clusters) {
+    if (range.start >= range.end || range.end > visible.size()) continue;
+    const auto start = projection->Map(range.start), end = projection->Map(range.end);
+    if (start == end) continue;
+    for (const auto& box : render->GtkTextBoxes(range.start, range.end))
+      result.glyphs.push_back({start, end, box.rect.x() + offset.x(),
+          box.rect.y() + offset.y(), box.rect.width(), box.rect.height()});
+  }
+  for (size_t start = 0; start < visible.size();) {
+    size_t end = start + 1;
+    if (visible[start] >= 0xd800 && visible[start] <= 0xdbff &&
+        end < visible.size() && visible[end] >= 0xdc00 && visible[end] <= 0xdfff) ++end;
+    const auto word = render->GetWordBoundary(start);
+    if (word.end() > word.start() && word.end() <= visible.size()) {
+      GtkSemanticsText::Range range{projection->Map(word.start()), projection->Map(word.end())};
+      if (range.start == range.end) { start = end; continue; }
+      if (result.words.empty() || !(result.words.back() == range)) result.words.push_back(range);
+    }
+    start = end;
+  }
+  return result;
+}
+#endif
+
 void EditableView::PostPaint() {
+#if defined(ENABLE_GTK_HOST) && defined(ENABLE_ACCESSIBILITY)
+  const auto offset = GetRenderEditable()->GtkParagraphPaintOffset();
+  const auto& caret = GetRenderEditable()->GtkPaintedCaret();
+  if (offset != gtk_semantic_paint_offset_ || !(caret == gtk_semantic_painted_caret_)) {
+    gtk_semantic_paint_offset_ = offset;
+    gtk_semantic_painted_caret_ = caret;
+    MarkRebuildSemanticsTree();
+    page_view()->RequestNewFrameForSemantics();
+  }
+#endif
   UpdateCaretRectIfNeeded();
   UpdateComposingRectIfNeeded();
 }
@@ -1696,7 +2048,7 @@ bool EditableView::IsPointerAllowed(const GestureRecognizer& gesture_recognizer,
 }
 
 void EditableView::UpdateCursorPositionIfNeeded(const TextRange& range) {
-#if defined(OS_WIN) || defined(OS_MAC) || defined(ENABLE_HEADLESS)
+#if defined(OS_WIN) || defined(OS_MAC) || (defined(ENABLE_HEADLESS) || defined(ENABLE_GTK_HOST))
   if (range.collapsed()) {
     page_view_->SetCursorPosition(range.base());
   }
@@ -1708,14 +2060,21 @@ TextEditingHistoryState::TextEditingHistoryState(EditableView* editable_view)
   Push();
 }
 
-void TextEditingHistoryState::Redo() { Update(*stack_.Redo()); }
+void TextEditingHistoryState::Redo() { Update(stack_.Redo()); }
+#if defined(ENABLE_GTK_HOST)
+void TextEditingHistoryState::Commit() {
+  if (throttle_timer_) throttle_timer_->Stop();
+  const auto& value = editable_view_->GetTextEditingValue();
+  if (!value.composing()) stack_.Push(value);
+}
+#endif
 
 void TextEditingHistoryState::Undo() {
   if (throttle_timer_ && !throttle_timer_->Stopped()) {
     throttle_timer_->Stop();
     Update(stack_.CurrentValue());
   } else {
-    Update(*stack_.Undo());
+    Update(stack_.Undo());
   }
 }
 
@@ -1737,11 +2096,16 @@ void TextEditingHistoryState::Push() {
 
 void TextEditingHistoryState::Update(
     std::optional<TextEditingValue> new_value) {
-  if (new_value.has_value() &&
-      *new_value == editable_view_->GetTextEditingValue()) {
+  if (!new_value || *new_value == editable_view_->GetTextEditingValue()) {
     return;
   }
+#if defined(ENABLE_GTK_HOST)
+  restoring_ = true;
+#endif
   editable_view_->SetTextEditingValue(*new_value);
+#if defined(ENABLE_GTK_HOST)
+  restoring_ = false;
+#endif
 }
 
 std::unique_ptr<fml::Timer> TextEditingHistoryState::ThrottledPush() {

@@ -984,6 +984,10 @@ void TemplateAssembler::LoadTemplateInternal(
     return;
   }
 
+  // Retire the old input lifetime before decoding can replace its VM.
+  if (touch_event_handler_)
+    touch_event_handler_->ResetInputStateForTemplate();
+
   // Get page template entry
   auto card = FindEntry(DEFAULT_ENTRY_NAME);
   SetShouldSendEventToMainThread(false);

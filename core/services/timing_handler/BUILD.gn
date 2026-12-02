@@ -30,6 +30,9 @@ timing_handler_delegate_shared_sources = [
 ]
 
 lynx_core_source_set("timing_handler") {
+  if (enable_lynx_gtk) {
+    defines = [ "ENABLE_GTK_HOST" ]
+  }
   sources = timing_handler_shared_sources
   deps = [
     "../../../base/src:base_log_headers",

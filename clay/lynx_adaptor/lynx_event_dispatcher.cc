@@ -170,7 +170,11 @@ std::string AnimationPropertyTypeToString(ClayAnimationPropertyType type) {
   ret = "transition-" + ret;
   return ret;
 }
-void AddKeyModifierProperties(clay::Value::Map& dict) {
+void AddKeyModifierProperties(clay::Value::Map& dict
+#if defined(ENABLE_GTK_HOST)
+                              , uint8_t gtk_pressed_modifiers = 0
+#endif
+                              ) {
   bool altKey = false;
   bool ctrlKey = false;
   bool shiftKey = false;
@@ -209,6 +213,11 @@ void AddKeyModifierProperties(clay::Value::Map& dict) {
                             kVK_RightCommand)) {
     metaKey = true;
   }
+#elif defined(ENABLE_GTK_HOST)
+  ctrlKey = (gtk_pressed_modifiers & 0x11) != 0;
+  shiftKey = (gtk_pressed_modifiers & 0x22) != 0;
+  altKey = (gtk_pressed_modifiers & 0x44) != 0;
+  metaKey = (gtk_pressed_modifiers & 0x88) != 0;
 #endif
   dict["altKey"] = clay::Value(altKey);
   dict["shiftKey"] = clay::Value(shiftKey);
@@ -222,9 +231,37 @@ void LynxEventDispatcher::OnTouchEvent(const std::string& event_name, int tag,
                                        float x, float y, float page_x,
                                        float page_y) {
   if (engine_proxy_) {
+#if defined(ENABLE_GTK_HOST)
+    engine_proxy_->SendTouchEvent(event_name, tag, x, y, page_x, page_y, page_x, page_y);
+#else
     engine_proxy_->SendTouchEvent(event_name, tag, x, y, x, y, page_x, page_y);
+#endif
   }
 }
+
+#if defined(ENABLE_GTK_HOST)
+void LynxEventDispatcher::OnTouchEventWithIdentifier(
+    const std::string& event_name, int tag, int64_t identifier, float x, float y,
+    float page_x, float page_y) {
+  if (!engine_proxy_) return;
+  // The existing engine overload accepts {target: [[id, clientX, clientY,
+  // pageX, pageY, localX, localY]]} and builds touches/changedTouches.
+  clay::Value::Array point;
+  point.emplace_back(identifier);
+  point.emplace_back(page_x);
+  point.emplace_back(page_y);
+  point.emplace_back(page_x);
+  point.emplace_back(page_y);
+  point.emplace_back(x);
+  point.emplace_back(y);
+  clay::Value::Array points;
+  points.emplace_back(std::move(point));
+  clay::Value::Map params;
+  params.emplace(std::to_string(tag), clay::Value(std::move(points)));
+  engine_proxy_->SendTouchEvent(event_name,
+                                lynx::ClayValue(clay::Value(std::move(params))));
+}
+#endif
 
 void LynxEventDispatcher::OnMouseEvent(const std::string& event_name,
                                        int view_id, int button, int buttons,
@@ -250,7 +287,11 @@ void LynxEventDispatcher::OnMouseEvent(const std::string& event_name,
 
   rk_dict["identifier"] = clay::Value(reinterpret_cast<int64_t>(&rk_dict));
 
-  AddKeyModifierProperties(rk_dict);
+  AddKeyModifierProperties(rk_dict
+#if defined(ENABLE_GTK_HOST)
+                           , gtk_pressed_modifiers_
+#endif
+                           );
 
   auto params = lynx::ClayValue(clay::Value(std::move(rk_dict)));
   engine_proxy_->SendBubbleEvent(event_name, view_id, params);
@@ -282,6 +323,18 @@ void LynxEventDispatcher::OnWheelEvent(const std::string& event_name,
   engine_proxy_->SendBubbleEvent(event_name, view_id, params);
 }
 
+#if defined(ENABLE_GTK_HOST)
+void LynxEventDispatcher::OnGtkKeyState(uint64_t physical, bool down) {
+  // USB HID E0..E7 are left/right Control, Shift, Alt and Meta. Keep both
+  // sides independently so releasing one does not clear the other.
+  constexpr uint64_t first_modifier = 0x000700e0;
+  if (physical < first_modifier || physical > first_modifier + 7) return;
+  const auto bit = static_cast<uint8_t>(1u << (physical - first_modifier));
+  if (down) gtk_pressed_modifiers_ |= bit;
+  else gtk_pressed_modifiers_ &= static_cast<uint8_t>(~bit);
+}
+#endif
+
 void LynxEventDispatcher::OnKeyEvent(const std::string& event_name, int view_id,
                                      const char* key, bool repeat) {
   if (!engine_proxy_) {
@@ -292,7 +345,11 @@ void LynxEventDispatcher::OnKeyEvent(const std::string& event_name, int view_id,
   rk_dict["key"] = clay::Value(key);
   rk_dict["repeat"] = clay::Value(repeat);
 
-  AddKeyModifierProperties(rk_dict);
+  AddKeyModifierProperties(rk_dict
+#if defined(ENABLE_GTK_HOST)
+                           , gtk_pressed_modifiers_
+#endif
+                           );
 
   auto params = lynx::ClayValue(clay::Value(std::move(rk_dict)));
   engine_proxy_->SendBubbleEvent(event_name, view_id, params);

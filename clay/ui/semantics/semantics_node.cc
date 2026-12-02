@@ -5,19 +5,52 @@
 #include "clay/ui/semantics/semantics_node.h"
 
 #include <vector>
+#if defined(ENABLE_GTK_HOST)
+#include <atomic>
+#include <limits>
+#endif
 
 #include "clay/fml/logging.h"
 #include "clay/ui/semantics/semantics_owner.h"
 
 namespace clay {
+#if defined(ENABLE_GTK_HOST)
+namespace {
+int GtkSemanticId(int view_id) {
+  if (view_id >= 0) return view_id;
+  // Several native-composite editors have frontend ID -1. Semantic IDs must
+  // still be unique; the source view/callback IDs remain untouched.
+  static std::atomic<uint64_t> next{0};
+  const auto value = next.fetch_add(1, std::memory_order_relaxed) + 1;
+  FML_CHECK(value <= static_cast<uint64_t>(std::numeric_limits<int>::max()));
+  return -static_cast<int>(value);
+}
+}  // namespace
+uint64_t SemanticsNode::NextGtkIdentity() {
+  static std::atomic<uint64_t> next{0};
+  return next.fetch_add(1, std::memory_order_relaxed) + 1;
+}
+#endif
 
 SemanticsNode::SemanticsNode(SemanticsOwner* owner, BaseView* view, int id)
-    : id_(id), owner_view_(view) {
+    : id_(
+#if defined(ENABLE_GTK_HOST)
+          GtkSemanticId(id)
+#else
+          id
+#endif
+          ), owner_view_(view) {
   Attach(owner);
 }
 
 SemanticsNode::SemanticsNode(BaseView* view, int id)
-    : id_(id), owner_view_(view) {}
+    : id_(
+#if defined(ENABLE_GTK_HOST)
+          GtkSemanticId(id)
+#else
+          id
+#endif
+          ), owner_view_(view) {}
 
 void SemanticsNode::MarkDirty() {
   if (dirty_) {
@@ -87,6 +120,9 @@ void SemanticsNode::AddToUpdate(SemanticsUpdateBuilder* builder) {
       data_.semantics_bounds, data_.label, data_.id_selector,
       data_.accessibility_elements, data_.transform, children_in_hittest_order);
 
+#if defined(ENABLE_GTK_HOST)
+  builder->SetGtkNodeData(id_, gtk_identity_, data_.gtk_metadata, data_.gtk_text);
+#endif
   dirty_ = false;
 }
 

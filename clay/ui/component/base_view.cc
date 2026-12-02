@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <iterator>
 #include <memory>
 #include <string>
 #include <unordered_set>
@@ -2547,6 +2548,10 @@ FocusManager* BaseView::GetParentFocusManager() {
 }
 
 void BaseView::FocusHasChanged(bool focused, bool is_leaf) {
+#if defined(ENABLE_GTK_HOST) && defined(ENABLE_ACCESSIBILITY)
+  MarkRebuildSemanticsTree();
+  page_view()->RequestNewFrameForSemantics();
+#endif
   if (is_leaf) {
     OnFocusChanged(focused);
     page_view()->SendEvent(
@@ -2765,7 +2770,20 @@ bool BaseView::HitTestChildren(const PointerEvent& event,
   RebuildSortedChildrenIfNeeded();
   for (auto it = sorted_children_.rbegin(); it != sorted_children_.rend();
        ++it) {
+    const auto result_size_before_child_hit_test = result.size();
     if ((*it)->HitTest(event, result)) {
+      auto child_result_begin = result.begin();
+      std::advance(child_result_begin, result_size_before_child_hit_test);
+      if (child_result_begin != result.end() && *child_result_begin &&
+          (*child_result_begin)->ShouldPassEventToNative()) {
+        // An event-through child is visually above its siblings but must not
+        // prevent hit testing the content behind it. Remove only this child's
+        // hit-test segment, then continue with the next sibling. A descendant
+        // that explicitly disables event-through has a false inherited flag
+        // and remains the event target.
+        result.erase(child_result_begin, result.end());
+        continue;
+      }
       return true;  // if a view is hit, skip hitting its siblings
     }
   }
@@ -3027,11 +3045,49 @@ Transform BaseView::LocalToGlobalTransform() const {
 }
 
 void BaseView::SetVisible(bool visible) {
+#if defined(ENABLE_GTK_HOST) && defined(ENABLE_ACCESSIBILITY)
+  const bool was_visible = Visible();
+#endif
   render_object()->SetVisible(visible);
+#if defined(ENABLE_GTK_HOST) && defined(ENABLE_ACCESSIBILITY)
+  if (was_visible != Visible()) {
+    if (!Visible() && page_view()) {
+      auto* leaf = page_view()->GetFocusManager()->GetLeafFocusedNode();
+      for (auto* ancestor = static_cast<BaseView*>(leaf); ancestor;
+           ancestor = ancestor->Parent()) {
+        if (ancestor == this) {
+          leaf->ClearFocus();
+          break;
+        }
+      }
+    }
+    MarkRebuildSemanticsTree();
+    if (page_view()) page_view()->RequestNewFrameForSemantics();
+  }
+#endif
 }
 
 void BaseView::SetDisplayNone(bool display_none) {
+#if defined(ENABLE_GTK_HOST) && defined(ENABLE_ACCESSIBILITY)
+  const bool was_visible = Visible();
+#endif
   render_object()->SetDisplayNone(display_none);
+#if defined(ENABLE_GTK_HOST) && defined(ENABLE_ACCESSIBILITY)
+  if (was_visible != Visible()) {
+    if (!Visible() && page_view()) {
+      auto* leaf = page_view()->GetFocusManager()->GetLeafFocusedNode();
+      for (auto* ancestor = static_cast<BaseView*>(leaf); ancestor;
+           ancestor = ancestor->Parent()) {
+        if (ancestor == this) {
+          leaf->ClearFocus();
+          break;
+        }
+      }
+    }
+    MarkRebuildSemanticsTree();
+    if (page_view()) page_view()->RequestNewFrameForSemantics();
+  }
+#endif
 }
 
 bool BaseView::Visible() const { return render_object()->Visible(); }
@@ -3827,7 +3883,11 @@ void BaseView::UpdateSemantics(
   semantics_->UpdateWith(new_children, need_check_children, force_update);
 
   // If label is "", this semantics_node will use its children's labels instead.
-  if (page_view() != this && semantics_->GetSemanticsData().label.empty()) {
+  if (page_view() != this && semantics_->GetSemanticsData().label.empty()
+#if defined(ENABLE_GTK_HOST)
+      && !accessibility_label_.has_value() && !semantics_->GetSemanticsData().gtk_text.password
+#endif
+      ) {
     semantics_->GetSemanticsData().label =
         semantics_->GetAccessibilityLabelWithChildren();
     if (!semantics_->GetSemanticsData().label.empty()) {
@@ -3889,6 +3949,33 @@ void BaseView::UpdateSemanticsData(BaseView* parent_node_view) {
   semantics_->GetSemanticsData().id_selector = GetIdSelector();
 
   semantics_->GetSemanticsData().label = GetAccessibilityLabel();
+#if defined(ENABLE_GTK_HOST)
+  auto text = GetGtkSemanticsText();
+  semantics_->GetSemanticsData().gtk_text = text;
+  auto metadata = ParseGtkSemanticsTraits(gtk_accessibility_traits_, gtk_accessibility_heading_);
+  if (text.valid && gtk_accessibility_traits_.empty() &&
+      gtk_accessibility_metadata_.role_description.empty() && !gtk_accessibility_heading_)
+    metadata.role = GtkSemanticsMetadata::Role::kText;
+  metadata.role_description = gtk_accessibility_metadata_.role_description;
+  metadata.status = gtk_accessibility_metadata_.status;
+  metadata.value = text.password ? std::u16string() : gtk_accessibility_metadata_.value;
+  using Role = GtkSemanticsMetadata::Role;
+  const auto& role = metadata.role_description;
+  if (role == u"button") metadata.role = Role::kButton;
+  else if (role == u"switch") metadata.role = Role::kSwitch;
+  else if (role == u"checkbox") metadata.role = Role::kCheckbox;
+  else if (role == u"image") metadata.role = Role::kImage;
+  else if (role == u"progressbar") metadata.role = Role::kProgressBar;
+  if (text.input) metadata.role = Role::kTextInput;
+  if (Is<EditableView>())
+    metadata.disabled = metadata.disabled || static_cast<EditableView*>(this)->GetRenderEditable()->Disabled();
+  metadata.focusable = GetFocusable() && Visible() && !ShouldIgnoreFocus() &&
+      GetFocusBehavior() == FocusBehavior::kFocus && !metadata.disabled;
+  metadata.focused = metadata.focusable && IsFocused() &&
+      page_view()->GetFocusManager()->GetLeafFocusedNode() == this;
+  // Password values were excluded before copying into owned metadata above.
+  semantics_->GetSemanticsData().gtk_metadata = std::move(metadata);
+#endif
 }
 
 int32_t BaseView::GetSemanticsActions() const {
@@ -3978,6 +4065,12 @@ void BaseView::PrepareSemanticsWithChildren(
     fml::RefPtr<SemanticsNode> parent_node,
     std::vector<fml::RefPtr<SemanticsNode>>& result,
     const std::vector<std::string>& ancestor_a11y_elements) {
+#if defined(ENABLE_GTK_HOST)
+  // A hidden container also hides its descendants, including containers that
+  // are not themselves accessibility elements. The reachable parent update
+  // detaches old semantic children and the native mirror prunes them.
+  if (!Visible()) return;
+#endif
   // This view is not a11y visible when its ancestors have specified
   // accessibility-elements and its id_selector is not inside it.
   if (!IsAccessibilityElement() ||
@@ -4058,6 +4151,54 @@ void BaseView::SetAccessibilityLabel(const std::string& value) {
   }
 }
 
+#if defined(ENABLE_GTK_HOST)
+bool BaseView::AllowsGtkTextRequest(uint64_t identity) {
+  if (!semantics_ || semantics_->GtkIdentity() != identity ||
+      !semantics_->Attached() || !IsAccessibilityElement()) return false;
+  for (auto* ancestor = this; ancestor; ancestor = ancestor->Parent()) {
+    if (!ancestor->Visible() || ParseGtkSemanticsTraits(
+        ancestor->gtk_accessibility_traits_, ancestor->gtk_accessibility_heading_).disabled) return false;
+    if (ancestor == page_view()) return true;
+  }
+  return false;
+}
+bool BaseView::AllowsGtkSemanticsAction(uint64_t identity, int action) {
+  auto* target = A11yScrollTargetForSemantics(this);
+  const int supported = target ? A11yScrollTargetActions(target) : GetSemanticsActions();
+  bool connected = false;
+  for (auto* ancestor = this; ancestor; ancestor = ancestor->Parent()) {
+    if (!ancestor->Visible() ||
+        ParseGtkSemanticsTraits(ancestor->gtk_accessibility_traits_,
+                               ancestor->gtk_accessibility_heading_).disabled) return false;
+    if (ancestor == page_view()) connected = true;
+  }
+  return connected && semantics_ && semantics_->Attached() && IsAccessibilityElement() &&
+      GtkSemanticsActionAllowed(identity, semantics_->GtkIdentity(), supported, action,
+          ParseGtkSemanticsTraits(gtk_accessibility_traits_, gtk_accessibility_heading_).disabled);
+}
+void BaseView::SetGtkAccessibilityProperty(KeywordID property, const clay::Value& value) {
+  const auto text = value.IsString() ? utils::GetCString(value) : "";
+  switch (property) {
+    case KeywordID::kAccessibilityLabel:
+      if (value.IsString()) { SetAccessibilityLabel(text); return; }
+      if ((!value.IsNull() && !value.IsNone()) || !accessibility_label_) return;
+      accessibility_label_.reset();
+      break;
+    case KeywordID::kAccessibilityTraits: gtk_accessibility_traits_ = text; break;
+    case KeywordID::kAccessibilityRoleDescription:
+      gtk_accessibility_metadata_.role_description = UnicodeUtil::Utf8ToUtf16(text); break;
+    case KeywordID::kAccessibilityStatus:
+      gtk_accessibility_metadata_.status = UnicodeUtil::Utf8ToUtf16(text); break;
+    case KeywordID::kAccessibilityValue:
+      gtk_accessibility_metadata_.value = UnicodeUtil::Utf8ToUtf16(text); break;
+    case KeywordID::kAccessibilityHeading:
+      gtk_accessibility_heading_ = utils::GetBool(value, false); break;
+    default: return;
+  }
+  if (auto* owner = GetSemanticsOwner()) owner->AddDirtySemanticsForDescendants(this);
+  page_view()->RequestNewFrameForSemantics();
+}
+#endif
 void BaseView::SetAccessibilityElements(const std::string& value) {
   accessibility_elements_ =
       lynx::base::SplitString<std::string, std::string>(value, ",");

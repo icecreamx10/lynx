@@ -631,6 +631,15 @@ class BaseView : public TypeIdentifiable<BaseView>,
   virtual bool IsAccessibilityElement() const;
   void SetAccessibilityLabel(const std::string& value);
   void SetAccessibilityElements(const std::string& value);
+#if defined(ENABLE_GTK_HOST)
+  void SetGtkAccessibilityProperty(KeywordID property, const clay::Value& value);
+  bool AllowsGtkSemanticsAction(uint64_t identity, int action);
+  bool AllowsGtkTextRequest(uint64_t identity);
+  virtual uint64_t GtkTextRevision() const { return 0; }
+  virtual bool ApplyGtkTextEdits(uint64_t, const std::vector<GtkSemanticsTextEdit>&) { return false; }
+  virtual bool ApplyGtkTextSelection(uint64_t, int, int) { return false; }
+  virtual GtkSemanticsText GetGtkSemanticsText() { return {}; }
+#endif
   void MarkRebuildSemanticsTree();
   void UpdateSemantics(
       const std::vector<fml::RefPtr<SemanticsNode>>& new_children,
@@ -708,6 +717,11 @@ class BaseView : public TypeIdentifiable<BaseView>,
 
   // Whether enable a11y for this view. Only ImageView and TextView are set to
   // true by default.
+#if defined(ENABLE_GTK_HOST)
+  std::string gtk_accessibility_traits_;
+  GtkSemanticsMetadata gtk_accessibility_metadata_;
+  bool gtk_accessibility_heading_ = false;
+#endif
   std::optional<bool> accessibility_element_ = std::nullopt;
   std::optional<std::u16string> accessibility_label_ = std::nullopt;
   std::optional<std::vector<std::string>> accessibility_elements_ =

@@ -135,10 +135,11 @@ ui_component_sources = [
   "view_tree_observer.h",
 ]
 
-if (is_mac || is_win) {
+if (is_mac || is_win || enable_lynx_gtk) {
+  ui_component_sources += [ "cover_view.cc", "cover_view.h" ]
+}
+if (is_mac || is_win || enable_lynx_gtk) {
   ui_component_sources += [
-    "cover_view.cc",
-    "cover_view.h",
     "title_bar_view.cc",
     "title_bar_view.h",
   ]

@@ -383,3 +383,8 @@ video-model
 video-tag
 volume
 ComponentID
+accessibility-traits
+accessibility-role-description
+accessibility-status
+accessibility-value
+accessibility-heading

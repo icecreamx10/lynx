@@ -15,6 +15,8 @@
 #include "clay/ui/component/native_view.h"
 #include "clay/ui/component/page_view.h"
 #include "clay/ui/event/gesture_event.h"
+#include "clay/shell/common/services/compositor/presenter_service.h"
+#include "clay/shell/common/services/compositor/platform_overlay_service.h"
 
 #if OS_WIN
 #include <Windows.h>
@@ -74,6 +76,17 @@ class NativeViewPluginEmbedder : public NativeViewPlugin {
   }
 
   std::string GetName() const override { return native_view_->GetName(); }
+  bool SupportHybridComposition() override {
+#if defined(ENABLE_GTK_HOST)
+    // Capability belongs to this engine, not the build. A GTK-enabled SDK
+    // can also create display-free windowless engines with no compositor.
+    auto manager = native_view_->page_view()->GetServiceManager();
+    return manager->GetService<PresenterService>() &&
+           manager->GetMultiThreadService<PlatformOverlayService>();
+#else
+    return true;
+#endif
+  }
   bool SupportScrolling() override {
     return native_platform_view_->SupportScrolling();
   }

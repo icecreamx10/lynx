@@ -399,7 +399,12 @@ enum class KeywordID {
   kVideoModel,
   kVideoTag,
   kVolume,
-  kComponentid
+  kComponentid,
+  kAccessibilityTraits,
+  kAccessibilityRoleDescription,
+  kAccessibilityStatus,
+  kAccessibilityValue,
+  kAccessibilityHeading
 };
 
 KeywordID GetKeywordID(const std::string &str);

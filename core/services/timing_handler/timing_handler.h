@@ -194,7 +194,8 @@ class TimingHandler {
   bool IsPipelineMapExceeded();
 
   // Internal methods for processing timing information.
-  void ProcessInitTiming(TimestampKey& timing_key, TimestampUs us_timestamp);
+  void ProcessInitTiming(TimestampKey& timing_key, TimestampUs us_timestamp,
+                         const PipelineID& pipeline_id);
   void ProcessPipelineTiming(TimestampKey& timing_key, TimestampUs us_timestamp,
                              const PipelineID& pipeline_id);
   void ProcessExtraTiming(const TimestampKey& timing_key,

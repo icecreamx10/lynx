@@ -43,6 +43,11 @@ class LynxEventDispatcher : public EventDelegate {
   // clay::EventDelegate override
   void OnTouchEvent(const std::string& event_name, int tag, float x, float y,
                     float page_x, float page_y) override;
+#if defined(ENABLE_GTK_HOST)
+  void OnTouchEventWithIdentifier(const std::string& event_name, int tag,
+                                  int64_t identifier, float x, float y,
+                                  float page_x, float page_y) override;
+#endif
   void OnMouseEvent(const std::string& event_name, int view_id, int button,
                     int buttons, float scale, float x, float y, float page_x,
                     float page_y) override;
@@ -51,6 +56,9 @@ class LynxEventDispatcher : public EventDelegate {
                     float delta_y) override;
   void OnKeyEvent(const std::string& event_name, int view_id, const char* key,
                   bool repeat) override;
+#if defined(ENABLE_GTK_HOST)
+  void OnGtkKeyState(uint64_t physical, bool down) override;
+#endif
 
   void OnGestureHandlerEvent(const std::string& event_name, int view_id,
                              uint32_t gesture_id, float x, float y,
@@ -91,6 +99,9 @@ class LynxEventDispatcher : public EventDelegate {
                                   clay::Value params) override;
 
  private:
+#if defined(ENABLE_GTK_HOST)
+  uint8_t gtk_pressed_modifiers_ = 0;
+#endif
   std::shared_ptr<lynx::shell::LynxEngineProxy> engine_proxy_ = nullptr;
   std::shared_ptr<lynx::shell::LynxRuntimeProxy> runtime_proxy_ = nullptr;
   std::shared_ptr<lynx::tasm::PerfControllerClay> perf_controller_;

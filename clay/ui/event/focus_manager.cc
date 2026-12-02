@@ -165,8 +165,13 @@ FocusManager::TraversalResult FocusManager::DoTraversal(Direction direction) {
     if (!next_focus_id.empty()) {
       TraversalResult result{false, direction};
       if (auto next_focus_node = FindFocusViewById(next_focus_id)) {
-        next_focus_node->RequestFocus();
-        result.succeed = true;
+#if defined(ENABLE_GTK_HOST)
+        if (next_focus_node->CanAcceptGtkFocusTraversal())
+#endif
+        {
+          next_focus_node->RequestFocus();
+          result.succeed = true;
+        }
       }
       if (result.succeed || !focus_node->NextFocusFallback()) {
         OnTraversalEnd(result);
@@ -370,6 +375,10 @@ FocusNode* FocusManager::FindNextFocusView(Direction direction,
       std::back_inserter(focusable_views_when_move),
       [axis](FocusNode* node) { return node->CanAcceptFocusOnAxis(axis); });
 
+  // Registered nodes may all be excluded by their axis index or visibility.
+  if (focusable_views_when_move.empty()) {
+    return nullptr;
+  }
   // in root scope, visibleRect is invalid. return the first node.
   if (!current_focus_view_ && is_root_) {
     return focusable_views_when_move.front();

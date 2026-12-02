@@ -31,6 +31,10 @@ class EventDelegate {
                             float delta_y) = 0;
   virtual void OnKeyEvent(const std::string& event_name, int view_id,
                           const char* key, bool repeat) = 0;
+#if defined(ENABLE_GTK_HOST)
+  // Physical transitions, including synthesized releases on host focus loss.
+  virtual void OnGtkKeyState(uint64_t physical, bool down) {}
+#endif
   virtual void OnGestureHandlerEvent(const std::string& event_name, int view_id,
                                      uint32_t gesture_id, float x, float y,
                                      float page_x, float page_y,
@@ -63,6 +67,15 @@ class EventDelegate {
   virtual void OnCallJSApiCallback(int callback_id, clay::Value value) = 0;
   virtual void CallJSIntersectionObserver(int observer_id, int callback_id,
                                           clay::Value params) = 0;
+#if defined(ENABLE_GTK_HOST)
+  // Preserve the native contact identity through the GTK-to-Lynx touch path.
+  // Existing delegates can retain their legacy single-contact implementation.
+  virtual void OnTouchEventWithIdentifier(const std::string& event_name, int tag,
+                                          int64_t identifier, float x, float y,
+                                          float page_x, float page_y) {
+    OnTouchEvent(event_name, tag, x, y, page_x, page_y);
+  }
+#endif
 };
 
 }  // namespace clay

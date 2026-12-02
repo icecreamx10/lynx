@@ -412,14 +412,27 @@ bool CSSProperty::SetAttribute(BaseView* view, KeywordID property_id,
       break;
     }
 #ifdef ENABLE_ACCESSIBILITY
+#if defined(ENABLE_GTK_HOST)
+    case KeywordID::kAccessibilityTraits:
+    case KeywordID::kAccessibilityRoleDescription:
+    case KeywordID::kAccessibilityStatus:
+    case KeywordID::kAccessibilityValue:
+    case KeywordID::kAccessibilityHeading:
+      view->SetGtkAccessibilityProperty(property_id, value);
+      break;
+#endif
     case KeywordID::kAccessibilityElement: {
       view->SetAccessibilityElement(utils::GetBool(value, false));
       break;
     }
     case KeywordID::kAccessibilityLabel: {
+#if defined(ENABLE_GTK_HOST)
+      view->SetGtkAccessibilityProperty(property_id, value);
+#else
       if (value.IsString()) {
         view->SetAccessibilityLabel(utils::GetCString(value));
       }
+#endif
       break;
     }
     case KeywordID::kAccessibilityElements: {

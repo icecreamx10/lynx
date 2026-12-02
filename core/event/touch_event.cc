@@ -2,12 +2,11 @@
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
 
-#include "core/event/touch_event.h"
-
 #include <utility>
 
 #include "base/trace/native/trace_event.h"
 #include "core/event/event_target.h"
+#include "core/event/touch_event.h"
 #include "core/renderer/trace/renderer_trace_event_def.h"
 
 namespace lynx {
@@ -19,6 +18,15 @@ static int64_t GetNextUniqueTouchEventID() {
 }
 
 bool TouchEvent::long_press_consumed_ = false;
+
+TouchEventState::TouchEventState() : current_touches(lepus::CArray::Create()) {}
+
+void TouchEvent::SetLongPressConsumed(bool consumed) {
+  if (touch_state_)
+    touch_state_->long_press_consumed = consumed;
+  else
+    long_press_consumed_ = consumed;
+}
 
 TouchEvent::TouchEvent(const std::string& event_name, float x, float y,
                        float page_x, float page_y, float client_x,
@@ -70,21 +78,8 @@ void TouchEvent::HandleEventCustomDetail() {
     bool enable_multi_touch_params_compatible =
         target_->GetEnableMultiTouchParamsCompatible();
 
-    if (type_ == EVENT_TOUCH_CANCEL) {
-      if (enable_multi_touch_params_compatible) {
-        dict.get()->SetValue(kChangedTouches,
-                             lepus::Value::Clone(GetCurrentTouches()));
-        dict.get()->SetValue(kTouches,
-                             lepus::Value::Clone(GetCurrentTouches()));
-      } else {
-        dict.get()->SetValue(kChangedTouches,
-                             lepus::Value::Clone(GetCurrentTouches()));
-        dict.get()->SetValue(kTouches, lepus::CArray::Create());
-      }
-      return;
-    }
-
     float detail_x = 0.f, detail_y = 0.f;
+    bool detail_set = false;
     auto changed_touches = lepus::CArray::Create();
     auto touches_with_deleted = lepus::Value::Clone(GetCurrentTouches());
     for (const auto& target_touches : *(targets_touches_.Table())) {
@@ -103,9 +98,12 @@ void TouchEvent::HandleEventCustomDetail() {
           float x = touch_info->get(5).Number();
           float y = touch_info->get(6).Number();
 
-          if (identifier == 0) {
+          // Desktop contact identifiers need not start at zero. Preserve the
+          // primary-contact preference and fall back to the first changed one.
+          if (identifier == 0 || !detail_set) {
             detail_x = page_x / layouts_unit_per_px;
             detail_y = page_y / layouts_unit_per_px;
+            detail_set = true;
           }
 
           auto touch = lepus::Dictionary::Create();
@@ -132,7 +130,7 @@ void TouchEvent::HandleEventCustomDetail() {
                     .Number() == identifier) {
               in_current_touches = true;
               // delete this touch when touchend
-              if (type_ == EVENT_TOUCH_END) {
+              if (type_ == EVENT_TOUCH_END || type_ == EVENT_TOUCH_CANCEL) {
                 current_touches->Erase(static_cast<uint32_t>(j));
                 break;
               }
@@ -150,6 +148,12 @@ void TouchEvent::HandleEventCustomDetail() {
       }
     }
 
+    if (type_ == EVENT_TOUCH_CANCEL && changed_touches->size() == 0) {
+      // Legacy cancel-all callers may omit contact identifiers.
+      changed_touches = lepus::Value::Clone(touches_with_deleted).Array();
+      GetCurrentTouches() = lepus::Value(lepus::CArray::Create());
+    }
+
     detail.get()->SetValue(kX, detail_x);
     detail.get()->SetValue(kY, detail_y);
     dict.get()->SetValue(kDetail, std::move(detail));
@@ -157,7 +161,8 @@ void TouchEvent::HandleEventCustomDetail() {
 
     // When the event type is touchend, the touches parameter needs to be
     // compatible.
-    if (enable_multi_touch_params_compatible && type_ == EVENT_TOUCH_END) {
+    if (enable_multi_touch_params_compatible &&
+        (type_ == EVENT_TOUCH_END || type_ == EVENT_TOUCH_CANCEL)) {
       dict.get()->SetValue(kTouches, std::move(touches_with_deleted));
     } else {
       dict.get()->SetValue(kTouches, lepus::Value::Clone(GetCurrentTouches()));
@@ -191,19 +196,22 @@ void TouchEvent::HandleEventCustomDetail() {
 bool TouchEvent::HandleEventConflictAndParam() {
   // TODO(hexionghui): Check whether it is the first finger.
   if (type_ == EVENT_TOUCH_START) {
-    TouchEvent::long_press_consumed_ = false;
+    SetLongPressConsumed(false);
   }
-  if (TouchEvent::long_press_consumed_ && type_ == EVENT_TAP) {
+  if ((touch_state_ ? touch_state_->long_press_consumed
+                    : long_press_consumed_) &&
+      type_ == EVENT_TAP) {
     return true;
   }
-  if (type_ == EVENT_TOUCH_CANCEL) {
+  if (type_ == EVENT_TOUCH_CANCEL && !is_multi_touch_) {
     GetCurrentTouches() = lepus::Value(lepus::CArray::Create());
   }
   return false;
 }
 
 lepus::Value& TouchEvent::GetCurrentTouches() {
-  // Save the finger information on the screen before the event is distributed.
+  if (touch_state_) return touch_state_->current_touches;
+  // Compatibility path for callers without an explicit owning input state.
   static lepus::Value current_touches = lepus::Value(lepus::CArray::Create());
   return current_touches;
 }

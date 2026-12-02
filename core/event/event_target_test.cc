@@ -6,12 +6,11 @@
 // Licensed under the Apache License Version 2.0 that can be found in the
 // LICENSE file in the root directory of this source tree.
 
-#include "core/event/event_target_test.h"
-
 #include "core/event/custom_event.h"
 #include "core/event/event_dispatcher.h"
 #include "core/event/event_listener_map.h"
 #include "core/event/event_listener_test.h"
+#include "core/event/event_target_test.h"
 #include "core/event/touch_event.h"
 #include "third_party/googletest/googletest/include/gtest/gtest.h"
 
@@ -643,6 +642,70 @@ TEST_F(EventTargetTest, LegacyFrontendCustomEventNonObjectParam) {
 
   ASSERT_TRUE(event->detail().IsString());
   EXPECT_EQ(event->detail().StdString(), "legacy");
+}
+
+TEST_F(EventTargetTest,
+       PartialCancelPreservesOtherContactAndReportsCanceledId) {
+  auto state = std::make_shared<TouchEventState>();
+  auto dispatch = [&](const char* name, int64_t identifier) {
+    auto point = lepus::CArray::Create();
+    point->push_back(lepus::Value(identifier));
+    for (float coordinate : {25.f, 40.f, 25.f, 40.f, 25.f, 40.f})
+      point->push_back(lepus::Value(coordinate));
+    auto points = lepus::CArray::Create();
+    points->push_back(lepus::Value(point));
+    auto params = lepus::Dictionary::Create();
+    params->SetValue("1", lepus::Value(points));
+    auto event = fml::MakeRefCounted<TouchEvent>(name, lepus::Value(params));
+    event->SetTouchState(state);
+    EventDispatcher::DispatchEvent(*mock_target_, event);
+    return event;
+  };
+  dispatch("touchstart", 17);
+  dispatch("touchstart", 29);
+  ASSERT_EQ(state->current_touches.Array()->size(), 2U);
+  auto canceled = dispatch("touchcancel", 17);
+  auto detail = canceled->detail().Table();
+  auto changed = detail->GetValue("changedTouches").Array();
+  ASSERT_EQ(changed->size(), 1U);
+  EXPECT_EQ(changed->get(0).Table()->GetValue("identifier").Number(), 17);
+  auto remaining = detail->GetValue("touches").Array();
+  ASSERT_EQ(remaining->size(), 1U);
+  EXPECT_EQ(remaining->get(0).Table()->GetValue("identifier").Number(), 29);
+  EXPECT_EQ(state->current_touches.Array()->size(), 1U);
+  auto moved = dispatch("touchmove", 29);
+  EXPECT_EQ(moved->detail().Table()->GetValue("touches").Array()->size(), 1U);
+  dispatch("touchend", 29);
+  EXPECT_EQ(state->current_touches.Array()->size(), 0U);
+}
+
+TEST_F(EventTargetTest, ConsumedLongPressDoesNotBlockAnotherEngineTap) {
+  MockEventTarget other;
+  auto first_state = std::make_shared<TouchEventState>();
+  auto second_state = std::make_shared<TouchEventState>();
+  auto first_tap = std::make_shared<MockEventListener>(
+      EventListener::Type::kJSClosureEventListener, "first");
+  auto second_tap = std::make_shared<MockEventListener>(
+      EventListener::Type::kJSClosureEventListener, "second");
+  mock_target_->AddEventListener("tap", first_tap);
+  other.AddEventListener("tap", second_tap);
+  mock_target_->AddEventListener(
+      "longpress", std::make_shared<MockEventListener>(
+                       EventListener::Type::kJSClosureEventListener, "hold"));
+  auto dispatch = [](EventTarget& target, const char* name,
+                     const std::shared_ptr<TouchEventState>& state) {
+    auto event = fml::MakeRefCounted<TouchEvent>(name);
+    event->SetTouchState(state);
+    EventDispatcher::DispatchEvent(target, event);
+  };
+  dispatch(*mock_target_, "longpress", first_state);
+  dispatch(other, "tap", second_state);
+  EXPECT_EQ(second_tap->GetCount(), 1);
+  dispatch(*mock_target_, "tap", first_state);
+  EXPECT_EQ(first_tap->GetCount(), 0);
+  dispatch(*mock_target_, "touchstart", first_state);
+  dispatch(*mock_target_, "tap", first_state);
+  EXPECT_EQ(first_tap->GetCount(), 1);
 }
 
 }  // namespace test
