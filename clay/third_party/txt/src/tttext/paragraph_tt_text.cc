@@ -234,6 +234,18 @@ std::vector<Paragraph::TextBox> ParagraphTTText::GetRectsForRange(
   }
   return result;
 }
+#if defined(ENABLE_GTK_HOST)
+std::vector<Paragraph::Range<size_t>> ParagraphTTText::GetShapingClusters() {
+  std::vector<Range<size_t>> result;
+  for (uint32_t line = 0; line < region_->GetLineCount(); ++line) {
+    for (const auto& cluster : region_->GetLine(line)->GetShapingClusters()) {
+      result.emplace_back(index_mapper_.ToUTF16Position(cluster.first),
+                          index_mapper_.ToUTF16Position(cluster.second));
+    }
+  }
+  return result;
+}
+#endif
 std::vector<Paragraph::TextBox> ParagraphTTText::GetRectsForPlaceholders() {
   std::vector<TextBox> result;
   for (uint32_t k = 0; k < region_->GetLineCount(); k++) {

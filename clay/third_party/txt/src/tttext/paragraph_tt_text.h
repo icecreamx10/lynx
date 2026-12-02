@@ -70,6 +70,9 @@ class ParagraphTTText : public Paragraph {
       RectHeightStyle rect_height_style,
       RectWidthStyle rect_width_style) override;
 
+#if defined(ENABLE_GTK_HOST)
+  std::vector<Range<size_t>> GetShapingClusters() override;
+#endif
   std::vector<TextBox> GetRectsForPlaceholders() override;
 
   PositionWithAffinity GetGlyphPositionAtCoordinate(double dx,

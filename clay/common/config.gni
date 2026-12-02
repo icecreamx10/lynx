@@ -68,7 +68,10 @@ declare_args() {
   # Whether use own binary icudtl.
   use_binary_icudtl = false
 
-  use_accessbility = (is_android || is_ios) && !enable_clay_lite
+  # GTK exports Clay semantics through the public desktop accessibility bridge.
+  # Enable the code in normal SDK/runtime builds; desktop a11y status still
+  # controls whether each view builds and publishes its semantic tree.
+  use_accessbility = ((is_android || is_ios) && !enable_clay_lite) || enable_lynx_gtk
 }
 
 if (enable_skity) {
@@ -148,11 +151,16 @@ if (use_accessbility) {
   feature_defines_list += [ "ENABLE_ACCESSIBILITY" ]
 }
 
+if (enable_lynx_gtk) {
+  assert(is_linux, "GTK host is Linux-only")
+  feature_defines_list += [ "ENABLE_GTK_HOST" ]
+}
+
 if (is_headless) {
   feature_defines_list += [ "ENABLE_HEADLESS" ]
 }
 
-if (is_win || is_mac || is_headless || (is_android && !enable_clay_lite)) {
+if (is_win || is_mac || is_headless || enable_lynx_gtk || (is_android && !enable_clay_lite)) {
   feature_defines_list += [ "ENABLE_MOUSE_TRACKING" ]
 }
 

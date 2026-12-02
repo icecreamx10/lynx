@@ -164,6 +164,10 @@ source_set("txt") {
     deps += [ "//third_party/skia" ]
   }
 
+  if (enable_skity && is_linux && flutter_use_fontconfig) {
+    sources += [ "src/txt/font_manager_fontconfig_skity.cc" ]
+  }
+
   public_configs = [ ":txt_config" ]
 
   public_configs += [

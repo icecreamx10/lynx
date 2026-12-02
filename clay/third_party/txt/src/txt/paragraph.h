@@ -160,6 +160,12 @@ class Paragraph {
       RectHeightStyle rect_height_style,
       RectWidthStyle rect_width_style) = 0;
 
+#if defined(ENABLE_GTK_HOST)
+  // UTF-16 ranges obtained from the active paragraph's actual shaper. Empty
+  // means unsupported; callers retain their scalar geometry fallback.
+  virtual std::vector<Range<size_t>> GetShapingClusters() { return {}; }
+#endif
+
   // Returns a vector of bounding boxes that bound all inline placeholders in
   // the paragraph.
   //

@@ -50,7 +50,7 @@ source_set("shared_image") {
   }
 
   if (enable_skity) {
-    if (is_android || is_win) {
+    if (is_android || is_win || is_linux) {
       sources += [
         "skity_gl_image_representation.cc",
         "skity_gl_image_representation.h",
@@ -202,14 +202,21 @@ source_set("shared_image") {
         "angle_software_shm_image_backing.h",
         "angle_sw_shm_image_representation.cc",
         "angle_sw_shm_image_representation.h",
-        "skia_shm_image_representation.cc",
-        "skia_shm_image_representation.h",
+
       ]
-      deps += [
-        "//third_party/angle:includes",
-        "//third_party/angle:libEGL_static",
-        "//third_party/angle:libGLESv2_static",
-      ]
+      if (!enable_skity) {
+        sources += [ "skia_shm_image_representation.cc", "skia_shm_image_representation.h" ]
+      } else {
+        sources += [ "skity_shm_image_representation.cc", "skity_shm_image_representation.h" ]
+      }
+      # GTK owns GL contexts; software SHM transport needs no ANGLE runtime.
+      if (!enable_lynx_gtk) {
+        deps += [
+          "//third_party/angle:includes",
+          "//third_party/angle:libEGL_static",
+          "//third_party/angle:libGLESv2_static",
+        ]
+      }
     }
     deps += [ "../../fml:fml" ]
     configs += [ "../../:config" ]

@@ -22,7 +22,8 @@ def run_command(cmd, cwd=None, capture_output=False):
     try:
         if capture_output:
             result = subprocess.run(
-                cmd, cwd=cwd, check=True, capture_output=True, text=True, encoding='utf-8'
+                cmd, cwd=cwd, check=True, capture_output=True, text=True,
+                encoding='utf-8', errors='replace'
             )
             if result.stdout:
                 print(result.stdout)
@@ -87,8 +88,10 @@ def prepare_skity_layout(skity_root):
 
     skity_third_party = skity_path / "third_party"
     skity_third_party.mkdir(parents=True, exist_ok=True)
-    for dep in ("libwebp", "libjpeg-turbo", "wuffs"):
+    for dep in ("libwebp", "libjpeg-turbo", "wuffs", "freetype2"):
         ensure_symlink(skity_third_party / dep, lynx_third_party / dep)
+    clay_root = Path(__file__).resolve().parent.parent
+    ensure_symlink(skity_third_party / "glm", clay_root / "third_party" / "glm")
 
 
 def configure_cmake(
@@ -188,9 +191,12 @@ def generate_gni_files(build_dir, skity_root, enable_codec=False):
     gni_cmd = ["cmake", "--build", str(build_path), "--target"] + targets
 
     try:
-        success = run_command(gni_cmd, capture_output=True)
+        success = run_command(gni_cmd, capture_output=False)
         return success
-    except:
+    except Exception as e:
+        import traceback
+        print(f"generate_gni_files exception: {e}")
+        traceback.print_exc()
         return False
 
 

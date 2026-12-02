@@ -5,7 +5,11 @@
 #ifndef CLAY_COMMON_GRAPHICS_GL_GL_PIPELINE_HELPER_H_
 #define CLAY_COMMON_GRAPHICS_GL_GL_PIPELINE_HELPER_H_
 
+#if defined(ENABLE_GTK_HOST)
+#include <epoxy/gl.h>
+#else
 #include <GLES3/gl3.h>
+#endif
 
 #include "clay/fml/logging.h"
 

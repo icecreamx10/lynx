@@ -63,7 +63,7 @@ source_set("gl_scoped_binder") {
 
   public_configs = [ "../../:config" ]
 
-  if (is_android || is_win) {
+  if (is_android || is_win || (is_linux && enable_skity)) {
     sources += [
       "gl/gl_pipeline_helper.cc",
       "gl/gl_pipeline_helper.h",
